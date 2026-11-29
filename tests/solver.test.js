@@ -102,6 +102,23 @@ test("a square without a diagonal is reported as a mechanism", () => {
   assert.match(r.reason, /Mechanism/);
 });
 
+test("a member pointing at a missing joint is rejected, not thrown", () => {
+  const model = triangle();
+  model.members.push({ a: 2, b: 7 });
+  const r = solve(model);
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /Member 4 connects to joint 8/);
+});
+
+test("a zero-length member is rejected", () => {
+  const model = triangle();
+  model.nodes.push({ x: 2, y: 2 });
+  model.members.push({ a: 2, b: 3 });
+  const r = solve(model);
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /Member 4 has zero length/);
+});
+
 test("determinacy uses m + r = 2j", () => {
   const d = determinacy(triangle());
   assert.equal(d.degree, 0);

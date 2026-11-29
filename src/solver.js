@@ -119,6 +119,14 @@ export function solve(model) {
     return { ok: false, reason: "Add at least two joints and one member.", determinacy: det };
   }
   for (const [i, m] of members.entries()) {
+    const bad = [m.a, m.b].find((n) => !Number.isInteger(n) || n < 0 || n >= nodes.length);
+    if (bad !== undefined) {
+      return {
+        ok: false,
+        reason: `Member ${i + 1} connects to joint ${bad + 1}, which does not exist.`,
+        determinacy: det,
+      };
+    }
     if (memberGeometry(nodes, m).L === 0) {
       return { ok: false, reason: `Member ${i + 1} has zero length.`, determinacy: det };
     }
