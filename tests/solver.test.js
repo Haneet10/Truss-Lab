@@ -119,6 +119,24 @@ test("a zero-length member is rejected", () => {
   assert.match(r.reason, /Member 4 has zero length/);
 });
 
+test("non-positive or non-numeric member areas are rejected", () => {
+  for (const area of [0, -500, NaN, Infinity, "4000"]) {
+    const model = triangle();
+    model.members[1].area = area;
+    const r = solve(model);
+    assert.equal(r.ok, false, `area ${String(area)} should be rejected`);
+    assert.match(r.reason, /Member 2 needs a positive cross-section area/);
+  }
+});
+
+test("an unknown material is rejected instead of silently using steel", () => {
+  const model = triangle();
+  model.members[2].material = "unobtainium";
+  const r = solve(model);
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /Member 3 uses unknown material "unobtainium"/);
+});
+
 test("determinacy uses m + r = 2j", () => {
   const d = determinacy(triangle());
   assert.equal(d.degree, 0);

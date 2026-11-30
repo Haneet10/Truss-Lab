@@ -130,6 +130,20 @@ export function solve(model) {
     if (memberGeometry(nodes, m).L === 0) {
       return { ok: false, reason: `Member ${i + 1} has zero length.`, determinacy: det };
     }
+    if (m.area !== undefined && !(Number.isFinite(m.area) && m.area > 0)) {
+      return {
+        ok: false,
+        reason: `Member ${i + 1} needs a positive cross-section area (got ${m.area}).`,
+        determinacy: det,
+      };
+    }
+    if (m.material !== undefined && !Object.hasOwn(MATERIALS, m.material)) {
+      return {
+        ok: false,
+        reason: `Member ${i + 1} uses unknown material "${m.material}".`,
+        determinacy: det,
+      };
+    }
   }
 
   // Global stiffness matrix K (kN/m) and load vector F (kN).
