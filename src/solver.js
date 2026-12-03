@@ -118,6 +118,24 @@ export function solve(model) {
   if (nodes.length < 2 || members.length < 1) {
     return { ok: false, reason: "Add at least two joints and one member.", determinacy: det };
   }
+  for (const [i, n] of nodes.entries()) {
+    const field = ["x", "y"].find((k) => !Number.isFinite(n[k]));
+    if (field) {
+      return {
+        ok: false,
+        reason: `Joint ${i + 1} needs a finite ${field} coordinate (got ${n[field]}).`,
+        determinacy: det,
+      };
+    }
+    const load = ["fx", "fy"].find((k) => n[k] !== undefined && !Number.isFinite(n[k]));
+    if (load) {
+      return {
+        ok: false,
+        reason: `Joint ${i + 1} has a non-numeric ${load} load (got ${n[load]}).`,
+        determinacy: det,
+      };
+    }
+  }
   for (const [i, m] of members.entries()) {
     const bad = [m.a, m.b].find((n) => !Number.isInteger(n) || n < 0 || n >= nodes.length);
     if (bad !== undefined) {

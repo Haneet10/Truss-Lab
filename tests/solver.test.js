@@ -129,6 +129,26 @@ test("non-positive or non-numeric member areas are rejected", () => {
   }
 });
 
+test("non-finite joint coordinates are rejected instead of returning NaN", () => {
+  for (const x of [NaN, Infinity, undefined, "2"]) {
+    const model = triangle();
+    model.nodes[2].x = x;
+    const r = solve(model);
+    assert.equal(r.ok, false, `x ${String(x)} should be rejected`);
+    assert.match(r.reason, /Joint 3 needs a finite x coordinate/);
+  }
+});
+
+test("non-numeric joint loads are rejected", () => {
+  for (const fy of [NaN, -Infinity, "-10"]) {
+    const model = triangle();
+    model.nodes[2].fy = fy;
+    const r = solve(model);
+    assert.equal(r.ok, false, `fy ${String(fy)} should be rejected`);
+    assert.match(r.reason, /Joint 3 has a non-numeric fy load/);
+  }
+});
+
 test("an unknown material is rejected instead of silently using steel", () => {
   const model = triangle();
   model.members[2].material = "unobtainium";
