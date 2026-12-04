@@ -102,6 +102,38 @@ test("a square without a diagonal is reported as a mechanism", () => {
   assert.match(r.reason, /Mechanism/);
 });
 
+// Wall bracket: pin at the wall foot A (0,0), horizontal roller B (0,1.5)
+// higher up the wall, tip C (2,0) carrying 10 kN down.
+// Joint C: BC has slope 3-4-5, so 0.6 N_BC = 10 -> N_BC = 16.67 kN tension,
+// and AC balances its horizontal part: N_AC = -0.8 * 16.67 = -13.33 kN.
+// Joint B: BC pulls it down by 10 kN, so the wall post AB is in 10 kN
+// compression and the roller only pushes back horizontally (-13.33 kN).
+test("a rollerX support reacts horizontally only (wall bracket)", () => {
+  const r = solve({
+    nodes: [
+      { x: 0, y: 0, support: "pin" },
+      { x: 0, y: 1.5, support: "rollerX" },
+      { x: 2, y: 0, fy: -10 },
+    ],
+    members: [
+      { a: 0, b: 1 },
+      { a: 0, b: 2 },
+      { a: 1, b: 2 },
+    ],
+  });
+  assert.ok(r.ok);
+  assert.equal(r.determinacy.degree, 0);
+  close(r.members[0].force, -10);
+  close(r.members[1].force, -40 / 3);
+  close(r.members[2].force, 50 / 3);
+
+  const [a, b] = r.reactions;
+  close(a.rx, 40 / 3);
+  close(a.ry, 10);
+  close(b.rx, -40 / 3);
+  assert.equal(b.ry, 0);
+});
+
 test("a member pointing at a missing joint is rejected, not thrown", () => {
   const model = triangle();
   model.members.push({ a: 2, b: 7 });
