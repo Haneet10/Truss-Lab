@@ -20,6 +20,9 @@ export const MATERIALS = {
 
 const PIVOT_TOL = 1e-9;
 
+/** Support types the solver understands, in the editor's click order. Anything else is a typo, not "free". */
+export const SUPPORT_TYPES = ["none", "pin", "rollerY", "rollerX"];
+
 /** Number of restrained degrees of freedom contributed by a support type. */
 export function supportDofs(support) {
   switch (support) {
@@ -124,6 +127,13 @@ export function solve(model) {
       return {
         ok: false,
         reason: `Joint ${i + 1} needs a finite ${field} coordinate (got ${n[field]}).`,
+        determinacy: det,
+      };
+    }
+    if (n.support !== undefined && !SUPPORT_TYPES.includes(n.support)) {
+      return {
+        ok: false,
+        reason: `Joint ${i + 1} has unknown support "${n.support}" (use ${SUPPORT_TYPES.join(", ")}).`,
         determinacy: det,
       };
     }

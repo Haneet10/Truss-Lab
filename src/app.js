@@ -1,9 +1,9 @@
-import { solve, MATERIALS } from "./solver.js";
+import { solve, MATERIALS, SUPPORT_TYPES } from "./solver.js";
 import { PRESETS, buildPreset } from "./presets.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SNAP = 0.5; // m
-const SUPPORT_CYCLE = ["none", "pin", "rollerY", "rollerX"];
+const SUPPORT_CYCLE = SUPPORT_TYPES; // click order: free → pin → roller (vertical) → roller (horizontal)
 const SUPPORT_LABEL = { none: "Free", pin: "Pin", rollerY: "Roller (vertical reaction)", rollerX: "Roller (horizontal reaction)" };
 const HINTS = {
   select: "Drag joints to move · drag empty space to pan · scroll to zoom · Del removes selection",

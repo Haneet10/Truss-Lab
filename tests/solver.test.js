@@ -189,6 +189,14 @@ test("an unknown material is rejected instead of silently using steel", () => {
   assert.match(r.reason, /Member 3 uses unknown material "unobtainium"/);
 });
 
+test("an unknown support type is rejected instead of leaving the joint free", () => {
+  const model = triangle();
+  model.nodes[0].support = "fixed";
+  const r = solve(model);
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /Joint 1 has unknown support "fixed"/);
+});
+
 test("determinacy uses m + r = 2j", () => {
   const d = determinacy(triangle());
   assert.equal(d.degree, 0);
