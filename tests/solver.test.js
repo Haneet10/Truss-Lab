@@ -264,3 +264,20 @@ for (const key of Object.keys(PRESETS).filter((k) => k !== "blank")) {
     close(r.reactions.reduce((s, x) => s + x.rx, 0), -Fx, 1e-9);
   });
 }
+
+test("Pratt diagonals carry tension and Howe diagonals compression", () => {
+  // Both bridges list their interior diagonals last (panels - 2 = 4 of them).
+  // Under gravity loads a Pratt slopes its diagonals so they hang in tension,
+  // while a Howe flips them into compression; the generator must get that right.
+  const diagonals = (key) => {
+    const r = solve(buildPreset(key));
+    assert.ok(r.ok, r.reason);
+    return r.members.slice(-4);
+  };
+  for (const m of diagonals("pratt")) assert.equal(m.state, "tension", `Pratt member ${m.index + 1}`);
+  for (const m of diagonals("howe")) assert.equal(m.state, "compression", `Howe member ${m.index + 1}`);
+  // Panel shears are 30, 10, 10, 30 kN (R = 50 kN, 20 kN per joint) and the
+  // 3 m x 3 m panels put each diagonal at 45 deg, so |F| = V * sqrt(2).
+  const expected = [30, 10, 10, 30].map((v) => v * Math.SQRT2);
+  diagonals("pratt").forEach((m, i) => close(m.force, expected[i]));
+});
