@@ -281,3 +281,22 @@ test("Pratt diagonals carry tension and Howe diagonals compression", () => {
   const expected = [30, 10, 10, 30].map((v) => v * Math.SQRT2);
   diagonals("pratt").forEach((m, i) => close(m.force, expected[i]));
 });
+
+test("a load applied at a pin goes straight into its reaction", () => {
+  // 7 kN down and 3 kN sideways right on the pinned joint: the restrained
+  // dofs absorb it, so no member force and no deflection anywhere.
+  const model = triangle();
+  model.nodes[2].fy = 0;
+  model.nodes[0].fx = 3;
+  model.nodes[0].fy = -7;
+  const r = solve(model);
+  assert.ok(r.ok);
+  for (const m of r.members) {
+    close(m.force, 0, 1e-9);
+    assert.equal(m.state, "zero");
+  }
+  close(r.maxDisplacement, 0, 1e-12);
+  close(r.reactions[0].rx, -3);
+  close(r.reactions[0].ry, 7);
+  close(r.reactions[1].ry, 0, 1e-9);
+});
