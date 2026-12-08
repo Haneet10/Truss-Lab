@@ -61,7 +61,8 @@
         <h2>Member forces</h2>
         <div class="table-wrap">
           <table id="members">
-            <thead><tr><th>#</th><th>L (m)</th><th>N (kN)</th><th>σ (MPa)</th><th>FoS</th></tr></thead>
+            <caption class="sr-only">Length, axial force, stress and factor of safety for each member</caption>
+            <thead><tr><th scope="col"><abbr title="Member number">#</abbr></th><th scope="col"><abbr title="Length">L</abbr> (m)</th><th scope="col"><abbr title="Axial force, tension positive">N</abbr> (kN)</th><th scope="col"><abbr title="Axial stress">σ</abbr> (MPa)</th><th scope="col"><abbr title="Factor of safety">FoS</abbr></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -70,7 +71,8 @@
       <section>
         <h2>Reactions</h2>
         <table id="reactions">
-          <thead><tr><th>Joint</th><th>Rx (kN)</th><th>Ry (kN)</th></tr></thead>
+          <caption class="sr-only">Support reactions at each restrained joint</caption>
+          <thead><tr><th scope="col">Joint</th><th scope="col"><abbr title="Horizontal reaction">Rx</abbr> (kN)</th><th scope="col"><abbr title="Vertical reaction">Ry</abbr> (kN)</th></tr></thead>
           <tbody></tbody>
         </table>
       </section>

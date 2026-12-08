@@ -100,6 +100,7 @@ table { width: 100%; border-collapse: collapse; font: 12px var(--mono); font-var
 th { text-align: right; font-weight: 500; color: var(--mute); padding: 4px 6px; border-bottom: 1px solid var(--line); }
 td { text-align: right; padding: 3px 6px; border-bottom: 1px solid var(--grid-major); }
 th:first-child, td:first-child { text-align: left; }
+th abbr { text-decoration: none; cursor: help; }
 tbody tr { cursor: pointer; }
 tbody tr:hover, tbody tr.sel { background: var(--grid); }
 td.t { color: var(--tension); } td.c { color: var(--compression); } td.bad { color: var(--compression); font-weight: 600; }
