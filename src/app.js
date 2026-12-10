@@ -1,5 +1,6 @@
 import { solve, MATERIALS, SUPPORT_TYPES } from "./solver.js";
 import { PRESETS, buildPreset } from "./presets.js";
+import { decodeModel, encodeModel } from "./link.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SNAP = 0.5; // m
@@ -475,22 +476,6 @@ function setTool(tool) {
 
 /* ---------- persistence ---------- */
 
-function encodeModel(model) {
-  const compact = {
-    n: model.nodes.map((n) => [n.x, n.y, SUPPORT_CYCLE.indexOf(n.support), n.fx, n.fy]),
-    m: model.members.map((m) => [m.a, m.b, m.material, m.area]),
-  };
-  return btoa(JSON.stringify(compact)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-function decodeModel(str) {
-  const json = JSON.parse(atob(str.replace(/-/g, "+").replace(/_/g, "/")));
-  return {
-    nodes: json.n.map(([x, y, s, fx, fy]) => ({ x, y, support: SUPPORT_CYCLE[s] ?? "none", fx, fy })),
-    members: json.m
-      .filter(([a, b]) => a < json.n.length && b < json.n.length)
-      .map(([a, b, material, area]) => ({ a, b, material: MATERIALS[material] ? material : "steel", area })),
-  };
-}
 let hashTimer;
 function saveToHash() {
   clearTimeout(hashTimer);
