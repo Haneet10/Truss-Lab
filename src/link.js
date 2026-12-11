@@ -20,10 +20,13 @@ export function decodeModel(str) {
   const json = JSON.parse(atob(str.replace(/-/g, "+").replace(/_/g, "/")));
   const count = json.n.length;
   const isJoint = (i) => Number.isInteger(i) && i >= 0 && i < count;
+  // Look up by own keys only: a link carrying "constructor" or "length" must
+  // not pick up Object.prototype or Array.prototype members.
+  const support = (s) => (Number.isInteger(s) && SUPPORT_TYPES[s]) || "none";
   return {
-    nodes: json.n.map(([x, y, s, fx, fy]) => ({ x, y, support: SUPPORT_TYPES[s] ?? "none", fx, fy })),
+    nodes: json.n.map(([x, y, s, fx, fy]) => ({ x, y, support: support(s), fx, fy })),
     members: json.m
       .filter(([a, b]) => isJoint(a) && isJoint(b) && a !== b)
-      .map(([a, b, material, area]) => ({ a, b, material: MATERIALS[material] ? material : "steel", area })),
+      .map(([a, b, material, area]) => ({ a, b, material: Object.hasOwn(MATERIALS, material) ? material : "steel", area })),
   };
 }

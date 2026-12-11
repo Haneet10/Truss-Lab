@@ -26,6 +26,15 @@ test("unknown supports and materials fall back to safe defaults", () => {
   assert.equal(model.members[0].material, "steel");
 });
 
+test("prototype names in a link do not pass for supports or materials", () => {
+  const model = decodeModel(link({
+    n: [[0, 0, "length", 0, 0], [1, 0, 1.5, 0, 0]],
+    m: [[0, 1, "constructor", 100], [1, 0, "__proto__", 100]],
+  }));
+  assert.deepEqual(model.nodes.map((n) => n.support), ["none", "none"]);
+  assert.deepEqual(model.members.map((m) => m.material), ["steel", "steel"]);
+});
+
 test("text that is not a model throws so the app can fall back to a preset", () => {
   assert.throws(() => decodeModel("not-a-model"));
   assert.throws(() => decodeModel(link({ hello: 1 })));
