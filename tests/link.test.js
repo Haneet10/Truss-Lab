@@ -39,3 +39,12 @@ test("text that is not a model throws so the app can fall back to a preset", () 
   assert.throws(() => decodeModel("not-a-model"));
   assert.throws(() => decodeModel(link({ hello: 1 })));
 });
+
+test("missing or bad loads and areas in a link get safe defaults", () => {
+  const model = decodeModel(link({
+    n: [[0, 0, 1], [3, 0, 2, "ten", null], [1.5, 2, 0, 5, -10]],
+    m: [[0, 1, "steel"], [1, 2, "steel", -50], [0, 2, "steel", null], [0, 2, "steel", 900]],
+  }));
+  assert.deepEqual(model.nodes.map((n) => [n.fx, n.fy]), [[0, 0], [0, 0], [5, -10]]);
+  assert.deepEqual(model.members.map((m) => m.area), [4000, 4000, 4000, 900]);
+});
