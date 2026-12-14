@@ -39,3 +39,29 @@ test("text that is not a model throws so the app can fall back to a preset", () 
   assert.throws(() => decodeModel("not-a-model"));
   assert.throws(() => decodeModel(link({ hello: 1 })));
 });
+
+test("version-1 links still open, with their loads as a live case", () => {
+  const model = decodeModel(link({ n: [[0, 0, 1, 0, 0], [3, 0, 2, 0, -10]], m: [[0, 1, "steel", 4000]] }));
+  assert.deepEqual(model.cases.map((c) => c.id), ["D", "L"]);
+  assert.deepEqual(model.nodes[1].loads, { L: [0, -10] });
+});
+
+test("version-2 links drop bad cases, loads and sections", () => {
+  const model = decodeModel(link({
+    v: 2,
+    n: [[0, 0, 1], [3, 0, 2]],
+    m: [[0, 1, "SHS999x1"], [1, 0, "toString"], [0, 1, "CHS48.3x3.7"]],
+    c: [["D", "D", "Dead", 1], ["X", "Q", "bogus", 0], ["__proto__", "L", "x", 0], ["D", "L", "dup", 0], ["W1", "W", "Wind", 0]],
+    l: { D: [[1, 0, -5], [7, 0, -1]], X: [[0, 1, 1]], W1: [[1, "a", 2]] },
+  }));
+  assert.deepEqual(model.cases.map((c) => c.id), ["D", "W1"]);
+  assert.equal(model.cases[0].selfWeight, true);
+  assert.deepEqual(model.nodes[1].loads, { D: [0, -5], W1: [0, 2] });
+  assert.deepEqual(model.members.map((m) => m.section ?? m.material), ["steel", "steel", "CHS48.3x3.7"]);
+});
+
+test("case names with non-ASCII characters survive a link", () => {
+  const model = buildPreset("roof");
+  model.cases[1].name = "Snow 1.6 kPa · drift ½";
+  assert.equal(decodeModel(encodeModel(model)).cases[1].name, "Snow 1.6 kPa · drift ½");
+});

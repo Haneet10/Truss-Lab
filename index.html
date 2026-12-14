@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Truss Lab · interactive 2D truss solver</title>
-  <meta name="description" content="Draw a 2D truss and see member forces, stresses, deflection and factors of safety update live. Direct stiffness method, in the browser.">
+  <meta name="description" content="Draw a 2D steel truss, give it dead, live, snow and wind loads, and see every NBCC load combination checked against CSA S16 as you drag. Direct stiffness method, in the browser.">
   <meta name="theme-color" content="#0d1117">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 26h26M3 26l7-12 6 12 6-12 7 12M10 14h12' fill='none' stroke='%234cc2ff' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -35,12 +35,21 @@
   <main class="layout">
     <section class="sheet" aria-label="Drawing area">
       <svg id="canvas" tabindex="0" aria-label="Truss drawing. Use the tools above to add joints and members."></svg>
-      <div class="hint" id="hint"></div>
+      <div class="viewbar" role="group" aria-label="Result shown on the drawing">
+        <span class="viewkind" id="viewKind" aria-hidden="true"></span>
+        <div class="viewpick">
+          <button id="viewPrev" class="step" title="Previous result ([)" aria-label="Previous result"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5"/></svg></button>
+          <label class="sr-only" for="viewSelect">Result to show</label>
+          <select id="viewSelect"></select>
+          <button id="viewNext" class="step" title="Next result (])" aria-label="Next result"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5 8 6 4.5 9.5"/></svg></button>
+        </div>
+        <div class="hint" id="hint"></div>
+      </div>
       <div class="legend">
         <span><i class="sw t" aria-hidden="true"></i>Tension</span>
         <span><i class="sw c" aria-hidden="true"></i>Compression</span>
-        <span><i class="sw z" aria-hidden="true"></i>Zero force</span>
-        <label class="defl"><input type="checkbox" id="showDeformed" checked> Deformed shape ×<output id="deformScale">1</output></label>
+        <span class="wnote">Width ∝ <output id="widthNote">|N|</output></span>
+        <label class="defl"><input type="checkbox" id="showDeformed" checked> Deformed ×<output id="deformScale">1</output></label>
       </div>
     </section>
 
@@ -58,11 +67,26 @@
       </section>
 
       <section>
-        <h2>Member forces</h2>
+        <h2>Load cases</h2>
+        <ul class="cases" id="caseList"></ul>
+        <div class="case-editor" id="caseEditor"></div>
+        <div class="case-add" id="caseAdd" role="group" aria-label="Add a load case"></div>
+      </section>
+
+      <section>
+        <details class="combos">
+          <summary><h2>Combinations</h2><span class="count" id="comboCount"></span></summary>
+          <ol class="combo-list" id="comboList"></ol>
+          <p class="note">NBCC 2020 Table 4.1.3.2.-A. Dead load at 1.25, or 0.9 where it counteracts. Wind cases are alternatives. Serviceability uses specified loads.</p>
+        </details>
+      </section>
+
+      <section>
+        <h2>Members</h2>
         <div class="table-wrap">
           <table id="members">
-            <caption class="sr-only">Length, axial force, stress and factor of safety for each member</caption>
-            <thead><tr><th scope="col"><abbr title="Member number">#</abbr></th><th scope="col"><abbr title="Length">L</abbr> (m)</th><th scope="col"><abbr title="Axial force, tension positive">N</abbr> (kN)</th><th scope="col"><abbr title="Axial stress">σ</abbr> (MPa)</th><th scope="col"><abbr title="Factor of safety">FoS</abbr></th></tr></thead>
+            <caption class="sr-only">Section, axial force in the shown result and CSA S16 utilisation across all ultimate combinations for each member</caption>
+            <thead><tr><th scope="col"><abbr title="Member number">#</abbr></th><th scope="col">Section</th><th scope="col"><abbr title="Axial force, tension positive"><span id="nHead">N</span></abbr> (kN)</th><th scope="col"><abbr title="Factored force over factored resistance, worst ULS combination">Util.</abbr></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -72,14 +96,15 @@
         <h2>Reactions</h2>
         <table id="reactions">
           <caption class="sr-only">Support reactions at each restrained joint</caption>
-          <thead><tr><th scope="col">Joint</th><th scope="col"><abbr title="Horizontal reaction">Rx</abbr> (kN)</th><th scope="col"><abbr title="Vertical reaction">Ry</abbr> (kN)</th></tr></thead>
+          <thead><tr><th scope="col">Joint</th><th scope="col"><abbr title="Horizontal reaction">Rx</abbr> (kN)</th><th scope="col"><abbr title="Vertical reaction">Ry</abbr> (kN)</th><th scope="col" id="rHead"></th></tr></thead>
           <tbody></tbody>
         </table>
       </section>
 
       <footer class="foot">
         Direct stiffness method · pin-jointed members · linear elastic, small displacements.
-        Buckling: Euler, pinned ends, solid round section.
+        Checks: CSA S16-19 gross-section tension (13.2) and compression (13.3.1, K = 1), slenderness (10.4.2).
+        Connections and net-section fracture are not checked.
         <a href="https://github.com/Haneet10/Truss-Lab">Source</a>
       </footer>
     </aside>

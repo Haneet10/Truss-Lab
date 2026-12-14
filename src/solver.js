@@ -11,11 +11,15 @@
  * Sign convention: positive axial force = tension.
  */
 
+import { SECTIONS, genericSection, checkMember } from "./sections.js";
+import { generateCombos, caseLoadVector } from "./loads.js";
+
+/** Generic materials for members without a library section. Density in kg/m³ (self-weight). */
 export const MATERIALS = {
-  steel: { name: "Structural steel A36", E: 200, yield: 250 },
-  aluminium: { name: "Aluminium 6061-T6", E: 69, yield: 276 },
-  titanium: { name: "Titanium Ti-6Al-4V", E: 114, yield: 880 },
-  timber: { name: "Douglas fir (parallel to grain)", E: 12.4, yield: 30 },
+  steel: { name: "Structural steel A36", E: 200, yield: 250, density: 7850 },
+  aluminium: { name: "Aluminium 6061-T6", E: 69, yield: 276, density: 2700 },
+  titanium: { name: "Titanium Ti-6Al-4V", E: 114, yield: 880, density: 4430 },
+  timber: { name: "Douglas fir (parallel to grain)", E: 12.4, yield: 30, density: 530 },
 };
 
 const PIVOT_TOL = 1e-9;
@@ -94,6 +98,48 @@ export function gaussSolve(A, b) {
   return { ok: true, x };
 }
 
+/**
+ * LU factorisation with partial pivoting, kept so one stiffness matrix can be
+ * solved for many load vectors (one per load case).
+ * @returns {{ok:true, LU:number[][], perm:number[]} | {ok:false, dof:number}}
+ */
+export function luFactor(A) {
+  const n = A.length;
+  const LU = A.map((row) => row.slice());
+  const perm = [...Array(n).keys()];
+  const scale = Math.max(1, ...LU.map((row) => Math.max(0, ...row.map(Math.abs))));
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) if (Math.abs(LU[r][col]) > Math.abs(LU[pivot][col])) pivot = r;
+    if (Math.abs(LU[pivot][col]) < PIVOT_TOL * scale) return { ok: false, dof: col };
+    if (pivot !== col) {
+      [LU[col], LU[pivot]] = [LU[pivot], LU[col]];
+      [perm[col], perm[pivot]] = [perm[pivot], perm[col]];
+    }
+    const prow = LU[col];
+    for (let r = col + 1; r < n; r++) {
+      const row = LU[r];
+      const f = row[col] / prow[col];
+      row[col] = f;
+      if (f === 0) continue;
+      for (let c = col + 1; c < n; c++) row[c] -= f * prow[c];
+    }
+  }
+  return { ok: true, LU, perm };
+}
+
+/** Solve with a factorisation from luFactor. */
+export function luSolve({ LU, perm }, b) {
+  const n = LU.length;
+  const y = perm.map((p) => b[p]);
+  for (let r = 0; r < n; r++) for (let c = 0; c < r; c++) y[r] -= LU[r][c] * y[c];
+  for (let r = n - 1; r >= 0; r--) {
+    for (let c = r + 1; c < n; c++) y[r] -= LU[r][c] * y[c];
+    y[r] /= LU[r][r];
+  }
+  return y;
+}
+
 function memberGeometry(nodes, m) {
   const a = nodes[m.a];
   const b = nodes[m.b];
@@ -103,129 +149,135 @@ function memberGeometry(nodes, m) {
   return { L, c: dx / L, s: dy / L };
 }
 
-/**
- * Solve a truss.
- *
- * @param {object} model
- * @param {{x:number,y:number,support?:string,fx?:number,fy?:number}[]} model.nodes
- * @param {{a:number,b:number,material?:string,area?:number}[]} model.members
- *   a, b are node indices; area in mm^2; material is a key of MATERIALS.
- * @returns {object} result with ok flag; on success displacements, member
- *   forces/stresses/factors of safety and support reactions.
- */
-export function solve(model) {
-  const { nodes, members } = model;
-  const det = determinacy(model);
-  const nDof = nodes.length * 2;
+/** The section a member uses: a library section if it names one, otherwise material + area. */
+export function memberSection(m) {
+  if (m.section && Object.hasOwn(SECTIONS, m.section)) return SECTIONS[m.section];
+  return genericSection(MATERIALS[m.material] ?? MATERIALS.steel, m.area ?? 1000);
+}
 
-  if (nodes.length < 2 || members.length < 1) {
-    return { ok: false, reason: "Add at least two joints and one member.", determinacy: det };
-  }
+/** Check a model's geometry and properties. Returns a reason string, or null when it is usable. */
+function validate(model, { legacyLoads }) {
+  const { nodes, members } = model;
+  if (nodes.length < 2 || members.length < 1) return "Add at least two joints and one member.";
   for (const [i, n] of nodes.entries()) {
     const field = ["x", "y"].find((k) => !Number.isFinite(n[k]));
-    if (field) {
-      return {
-        ok: false,
-        reason: `Joint ${i + 1} needs a finite ${field} coordinate (got ${n[field]}).`,
-        determinacy: det,
-      };
-    }
+    if (field) return `Joint ${i + 1} needs a finite ${field} coordinate (got ${n[field]}).`;
     if (n.support !== undefined && !SUPPORT_TYPES.includes(n.support)) {
-      return {
-        ok: false,
-        reason: `Joint ${i + 1} has unknown support "${n.support}" (use ${SUPPORT_TYPES.join(", ")}).`,
-        determinacy: det,
-      };
+      return `Joint ${i + 1} has unknown support "${n.support}" (use ${SUPPORT_TYPES.join(", ")}).`;
     }
-    const load = ["fx", "fy"].find((k) => n[k] !== undefined && !Number.isFinite(n[k]));
-    if (load) {
-      return {
-        ok: false,
-        reason: `Joint ${i + 1} has a non-numeric ${load} load (got ${n[load]}).`,
-        determinacy: det,
-      };
+    if (legacyLoads) {
+      const load = ["fx", "fy"].find((k) => n[k] !== undefined && !Number.isFinite(n[k]));
+      if (load) return `Joint ${i + 1} has a non-numeric ${load} load (got ${n[load]}).`;
+    }
+    for (const [id, l] of Object.entries(n.loads ?? {})) {
+      if (!l.every(Number.isFinite)) return `Joint ${i + 1} has a non-numeric load in case ${id}.`;
     }
   }
   for (const [i, m] of members.entries()) {
     const bad = [m.a, m.b].find((n) => !Number.isInteger(n) || n < 0 || n >= nodes.length);
-    if (bad !== undefined) {
-      return {
-        ok: false,
-        reason: `Member ${i + 1} connects to joint ${bad + 1}, which does not exist.`,
-        determinacy: det,
-      };
-    }
-    if (memberGeometry(nodes, m).L === 0) {
-      return { ok: false, reason: `Member ${i + 1} has zero length.`, determinacy: det };
+    if (bad !== undefined) return `Member ${i + 1} connects to joint ${bad + 1}, which does not exist.`;
+    if (memberGeometry(nodes, m).L === 0) return `Member ${i + 1} has zero length.`;
+    if (m.section !== undefined && m.section !== null && !Object.hasOwn(SECTIONS, m.section)) {
+      return `Member ${i + 1} uses unknown section "${m.section}".`;
     }
     if (m.area !== undefined && !(Number.isFinite(m.area) && m.area > 0)) {
-      return {
-        ok: false,
-        reason: `Member ${i + 1} needs a positive cross-section area (got ${m.area}).`,
-        determinacy: det,
-      };
+      return `Member ${i + 1} needs a positive cross-section area (got ${m.area}).`;
     }
     if (m.material !== undefined && !Object.hasOwn(MATERIALS, m.material)) {
-      return {
-        ok: false,
-        reason: `Member ${i + 1} uses unknown material "${m.material}".`,
-        determinacy: det,
-      };
+      return `Member ${i + 1} uses unknown material "${m.material}".`;
     }
   }
+  return null;
+}
 
-  // Global stiffness matrix K (kN/m) and load vector F (kN).
+/**
+ * Assemble and factor the stiffness matrix once.
+ * @returns {object} { ok, props, K, free, factor } or { ok:false, reason, unstableNode }
+ */
+function assemble(model) {
+  const { nodes, members } = model;
+  const nDof = nodes.length * 2;
   const K = Array.from({ length: nDof }, () => new Array(nDof).fill(0));
-  const F = new Array(nDof).fill(0);
   const props = members.map((m) => {
-    const mat = MATERIALS[m.material] ?? MATERIALS.steel;
-    const areaMm2 = m.area ?? 1000;
+    const sec = memberSection(m);
+    const E = sec.E ?? 200_000; // MPa
     const { L, c, s } = memberGeometry(nodes, m);
-    const k = (mat.E * 1e6 * areaMm2 * 1e-6) / L; // kN/m  (E GPa -> kN/m^2)
+    const k = (E * 1e3 * sec.A * 1e-6) / L; // kN/m   (MPa = 1e3 kN/m²; mm² = 1e-6 m²)
     const dofs = [2 * m.a, 2 * m.a + 1, 2 * m.b, 2 * m.b + 1];
     const t = [-c, -s, c, s];
-    for (let i = 0; i < 4; i++) {
-      for (let j = 0; j < 4; j++) K[dofs[i]][dofs[j]] += k * t[i] * t[j];
-    }
-    return { mat, areaMm2, L, c, s, k, dofs, t };
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) K[dofs[i]][dofs[j]] += k * t[i] * t[j];
+    return { sec, E, L, c, s, k, dofs, t, mass: sec.mass };
   });
-  nodes.forEach((n, i) => {
-    F[2 * i] = n.fx ?? 0;
-    F[2 * i + 1] = n.fy ?? 0;
-  });
-
   const restrained = nodes.flatMap((n) => supportDofs(n.support));
   const free = [];
   for (let i = 0; i < nDof; i++) if (!restrained[i]) free.push(i);
-
-  const d = new Array(nDof).fill(0);
+  let factor = null;
   if (free.length) {
-    const Kff = free.map((i) => free.map((j) => K[i][j]));
-    const Ff = free.map((i) => F[i]);
-    const res = gaussSolve(Kff, Ff);
-    if (!res.ok) {
-      const dof = free[res.dof];
+    factor = luFactor(free.map((i) => free.map((j) => K[i][j])));
+    if (!factor.ok) {
+      const dof = free[factor.dof];
       return {
         ok: false,
         reason: `Mechanism: joint ${Math.floor(dof / 2) + 1} can move freely in ${dof % 2 ? "y" : "x"}. Add a member or support.`,
         unstableNode: Math.floor(dof / 2),
-        determinacy: det,
       };
     }
-    free.forEach((dof, i) => (d[dof] = res.x[i]));
   }
+  return { ok: true, K, props, free, factor, nDof };
+}
 
-  const memberResults = props.map((p, i) => {
-    const elong = p.t.reduce((sum, ti, j) => sum + ti * d[p.dofs[j]], 0); // m
-    const force = p.k * elong; // kN, + tension
-    const stress = (force * 1e3) / p.areaMm2; // N/mm^2 = MPa
-    const fosYield = Math.abs(stress) > 1e-12 ? p.mat.yield / Math.abs(stress) : Infinity;
+/** Displacements, member forces and reactions for one load vector. */
+function solveVector(model, asm, F) {
+  const { K, props, free, factor, nDof } = asm;
+  const d = new Array(nDof).fill(0);
+  if (free.length) luSolve(factor, free.map((i) => F[i])).forEach((v, i) => (d[free[i]] = v));
+  const forces = props.map((p) => p.k * p.t.reduce((sum, ti, j) => sum + ti * d[p.dofs[j]], 0));
+  const reactions = [];
+  model.nodes.forEach((n, i) => {
+    const [rx, ry] = supportDofs(n.support);
+    if (!rx && !ry) return;
+    const r = [2 * i, 2 * i + 1].map((dof, k) => {
+      if (!(k === 0 ? rx : ry)) return 0;
+      let s = -F[dof];
+      for (let j = 0; j < nDof; j++) s += K[dof][j] * d[j];
+      return s;
+    });
+    reactions.push({ node: i, rx: r[0], ry: r[1] });
+  });
+  const displacements = model.nodes.map((_, i) => ({ dx: d[2 * i], dy: d[2 * i + 1] }));
+  return { d, forces, reactions, displacements, maxDisplacement: maxDisp(displacements) };
+}
+
+const maxDisp = (ds) => ds.reduce((m, u) => Math.max(m, Math.hypot(u.dx, u.dy)), 0);
+const stateOf = (f) => (Math.abs(f) < 1e-9 ? "zero" : f > 0 ? "tension" : "compression");
+
+/**
+ * Solve a truss for the loads written directly on its joints (fx, fy).
+ * This is the single-load-case API; see analyse() for load cases and combinations.
+ *
+ * @param {object} model
+ * @param {{x:number,y:number,support?:string,fx?:number,fy?:number}[]} model.nodes
+ * @param {{a:number,b:number,material?:string,area?:number,section?:string}[]} model.members
+ * @returns {object} result with ok flag; on success displacements, member
+ *   forces/stresses/factors of safety and support reactions.
+ */
+export function solve(model) {
+  const det = determinacy(model);
+  const reason = validate(model, { legacyLoads: true });
+  if (reason) return { ok: false, reason, determinacy: det };
+  const asm = assemble(model);
+  if (!asm.ok) return { ...asm, determinacy: det };
+  const F = model.nodes.flatMap((n) => [n.fx ?? 0, n.fy ?? 0]);
+  const res = solveVector(model, asm, F);
+
+  const memberResults = asm.props.map((p, i) => {
+    const force = res.forces[i];
+    const stress = (force * 1e3) / p.sec.A; // MPa
+    const fosYield = Math.abs(stress) > 1e-12 ? p.sec.Fy / Math.abs(stress) : Infinity;
     let fosBuckling = Infinity;
     if (force < -1e-12) {
-      // Euler buckling, pinned-pinned, solid circular section: I = A^2 / (4 pi)
-      const A = p.areaMm2 * 1e-6; // m^2
-      const I = (A * A) / (4 * Math.PI); // m^4
-      const Pcr = (Math.PI ** 2 * p.mat.E * 1e6 * I) / (p.L * p.L); // kN
+      // Euler, pinned-pinned: Pcr = pi^2 E I / L^2   (MPa * mm^4 / mm^2 = N)
+      const Pcr = (Math.PI ** 2 * p.E * p.sec.I) / (p.L * 1000) ** 2 / 1000; // kN
       fosBuckling = Pcr / Math.abs(force);
     }
     return {
@@ -233,36 +285,109 @@ export function solve(model) {
       length: p.L,
       force,
       stress,
-      state: Math.abs(force) < 1e-9 ? "zero" : force > 0 ? "tension" : "compression",
+      state: stateOf(force),
       fosYield,
       fosBuckling,
       fos: Math.min(fosYield, fosBuckling),
     };
   });
+  return {
+    ok: true,
+    determinacy: det,
+    displacements: res.displacements,
+    maxDisplacement: res.maxDisplacement,
+    members: memberResults,
+    reactions: res.reactions,
+    minFos: memberResults.reduce((m, r) => Math.min(m, r.fos), Infinity),
+  };
+}
 
-  // Reactions R = K d - F at restrained dofs.
-  const reactions = nodes.map((n, i) => {
-    const [rx, ry] = supportDofs(n.support);
-    if (!rx && !ry) return null;
-    const r = [2 * i, 2 * i + 1].map((dof, k) => {
-      if (!(k === 0 ? rx : ry)) return 0;
-      let s = -F[dof];
-      for (let j = 0; j < nDof; j++) s += K[dof][j] * d[j];
-      return s;
+/** Linear combination of case results with the given factors. */
+function combine(caseResults, factors, model) {
+  const nDof = model.nodes.length * 2;
+  const d = new Array(nDof).fill(0);
+  const forces = new Array(model.members.length).fill(0);
+  const reactions = caseResults[Object.keys(caseResults)[0]].reactions.map((r) => ({ node: r.node, rx: 0, ry: 0 }));
+  for (const [id, f] of Object.entries(factors)) {
+    const cr = caseResults[id];
+    if (!cr || !f) continue;
+    cr.d.forEach((v, i) => (d[i] += f * v));
+    cr.forces.forEach((v, i) => (forces[i] += f * v));
+    cr.reactions.forEach((r, i) => {
+      reactions[i].rx += f * r.rx;
+      reactions[i].ry += f * r.ry;
     });
-    return { node: i, rx: r[0], ry: r[1] };
-  }).filter(Boolean);
+  }
+  const displacements = model.nodes.map((_, i) => ({ dx: d[2 * i], dy: d[2 * i + 1] }));
+  return { d, forces, reactions, displacements, maxDisplacement: maxDisp(displacements) };
+}
 
-  const displacements = nodes.map((_, i) => ({ dx: d[2 * i], dy: d[2 * i + 1] }));
-  const maxDisp = displacements.reduce((m, u) => Math.max(m, Math.hypot(u.dx, u.dy)), 0);
+/**
+ * Full analysis: every load case, every NBCC combination, CSA S16 member
+ * checks on the ultimate combinations and an envelope across them.
+ *
+ * Because the structure is linear, each case is solved once against a single
+ * factorised stiffness matrix and combinations are superposed.
+ *
+ * @param {object} model normalised model (see normaliseModel in loads.js)
+ * @returns {object} { ok, determinacy, cases, combos, views, envelope, weight } or { ok:false, reason }
+ */
+export function analyse(model) {
+  const det = determinacy(model);
+  const reason = validate(model, { legacyLoads: false });
+  if (reason) return { ok: false, reason, determinacy: det };
+  const asm = assemble(model);
+  if (!asm.ok) return { ...asm, determinacy: det };
+
+  const info = asm.props.map((p) => ({ mass: p.mass, L: p.L }));
+  const cases = {};
+  for (const c of model.cases) {
+    const F = caseLoadVector(model, c, info);
+    cases[c.id] = { ...solveVector(model, asm, F), F, id: c.id, label: c.name };
+  }
+  const combos = generateCombos(model.cases).map((cb) => {
+    const r = combine(cases, cb.factors, model);
+    const F = new Array(asm.nDof).fill(0);
+    for (const [id, f] of Object.entries(cb.factors)) cases[id]?.F.forEach((v, i) => (F[i] += f * v));
+    return { ...cb, ...r, F };
+  });
+
+  // CSA S16 checks on every ultimate combination; envelope keeps the worst.
+  const uls = combos.filter((c) => c.type === "ULS");
+  const sls = combos.filter((c) => c.type === "SLS");
+  const members = asm.props.map((p, i) => {
+    const env = { index: i, length: p.L, section: p.sec, maxT: 0, maxTCombo: null, maxC: 0, maxCCombo: null, util: 0, utilCombo: null, check: null };
+    for (const cb of uls) {
+      const N = cb.forces[i];
+      if (N > env.maxT) [env.maxT, env.maxTCombo] = [N, cb.id];
+      if (N < env.maxC) [env.maxC, env.maxCCombo] = [N, cb.id];
+      const chk = checkMember(p.sec, p.L, N);
+      if (!env.check || chk.util > env.util) [env.util, env.utilCombo, env.check] = [chk.util, cb.id, chk];
+    }
+    if (!uls.length) env.check = checkMember(p.sec, p.L, 0);
+    // Slenderness applies to the sign the member actually sees.
+    const sl = env.check;
+    env.slenderOk = env.maxC < -1e-9 ? sl.slender <= 200 : sl.slender <= 300;
+    env.ok = env.util <= 1 + 1e-9 && env.slenderOk;
+    return env;
+  });
+
+  let defl = { value: 0, combo: null, node: null };
+  for (const cb of sls) {
+    cb.displacements.forEach((u, n) => {
+      const v = Math.hypot(u.dx, u.dy);
+      if (v > defl.value) defl = { value: v, combo: cb.id, node: n };
+    });
+  }
+  const governing = members.reduce((g, m) => (!g || m.util > g.util ? m : g), null);
+  const mass = asm.props.reduce((s, p) => s + p.mass * p.L, 0); // kg
 
   return {
     ok: true,
     determinacy: det,
-    displacements,
-    maxDisplacement: maxDisp,
-    members: memberResults,
-    reactions,
-    minFos: memberResults.reduce((m, r) => Math.min(m, r.fos), Infinity),
+    cases,
+    combos,
+    envelope: { members, governing, deflection: defl, allOk: members.every((m) => m.ok) },
+    mass,
   };
 }

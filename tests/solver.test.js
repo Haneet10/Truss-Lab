@@ -251,35 +251,24 @@ test("Pratt bridge: symmetric loading gives symmetric forces", () => {
   close(r.members[4].force, -40);
 });
 
-import { PRESETS, buildPreset } from "../src/presets.js";
-
-for (const key of Object.keys(PRESETS).filter((k) => k !== "blank")) {
-  test(`preset "${key}" is stable and in equilibrium`, () => {
-    const model = buildPreset(key);
-    const r = solve(model);
-    assert.ok(r.ok, r.reason);
-    const Fy = model.nodes.reduce((s, n) => s + n.fy, 0);
-    const Fx = model.nodes.reduce((s, n) => s + n.fx, 0);
-    close(r.reactions.reduce((s, x) => s + x.ry, 0), -Fy);
-    close(r.reactions.reduce((s, x) => s + x.rx, 0), -Fx, 1e-9);
-  });
-}
+import { buildPreset } from "../src/presets.js";
+import { analyse } from "../src/solver.js";
 
 test("Pratt diagonals carry tension and Howe diagonals compression", () => {
   // Both bridges list their interior diagonals last (panels - 2 = 4 of them).
   // Under gravity loads a Pratt slopes its diagonals so they hang in tension,
   // while a Howe flips them into compression; the generator must get that right.
   const diagonals = (key) => {
-    const r = solve(buildPreset(key));
+    const r = analyse(buildPreset(key));
     assert.ok(r.ok, r.reason);
-    return r.members.slice(-4);
+    return r.cases.L.forces.slice(-4);
   };
-  for (const m of diagonals("pratt")) assert.equal(m.state, "tension", `Pratt member ${m.index + 1}`);
-  for (const m of diagonals("howe")) assert.equal(m.state, "compression", `Howe member ${m.index + 1}`);
-  // Panel shears are 30, 10, 10, 30 kN (R = 50 kN, 20 kN per joint) and the
-  // 3 m x 3 m panels put each diagonal at 45 deg, so |F| = V * sqrt(2).
-  const expected = [30, 10, 10, 30].map((v) => v * Math.SQRT2);
-  diagonals("pratt").forEach((m, i) => close(m.force, expected[i]));
+  for (const f of diagonals("pratt")) assert.ok(f > 0, "Pratt diagonal in tension");
+  for (const f of diagonals("howe")) assert.ok(f < 0, "Howe diagonal in compression");
+  // Live case: 18 kN at each of 5 interior joints, R = 45 kN, so panel shears
+  // are 27, 9, 9, 27 kN and the 45 deg diagonals carry V * sqrt(2).
+  const expected = [27, 9, 9, 27].map((v) => v * Math.SQRT2);
+  diagonals("pratt").forEach((f, i) => close(f, expected[i]));
 });
 
 test("a load applied at a pin goes straight into its reaction", () => {

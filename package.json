@@ -1,7 +1,7 @@
 {
   "name": "truss-lab",
-  "version": "1.0.0",
-  "description": "Interactive 2D truss solver in the browser, built on the direct stiffness method",
+  "version": "1.1.0",
+  "description": "Interactive 2D steel truss designer: load cases, NBCC combinations and CSA S16 checks, in the browser",
   "type": "module",
   "private": true,
   "scripts": {
