@@ -35,6 +35,16 @@ test("prototype names in a link do not pass for supports or materials", () => {
   assert.deepEqual(model.members.map((m) => m.material), ["steel", "steel"]);
 });
 
+test("a joint without finite coordinates makes the link throw", () => {
+  // JSON has no NaN or Infinity, so a broken coordinate arrives as null, a string or nothing.
+  for (const [x, y] of [[null, 0], ["3", 0], [0, "x"], [0, undefined]]) {
+    const v1 = link({ n: [[0, 0, 1, 0, 0], [x, y, 2, 0, 0]], m: [[0, 1, "steel", 4000]] });
+    const v2 = link({ v: 2, n: [[0, 0, 1], [x, y, 2]], m: [[0, 1, "SHS89x6.4"]] });
+    assert.throws(() => decodeModel(v1), /Joint 2/);
+    assert.throws(() => decodeModel(v2), /Joint 2/);
+  }
+});
+
 test("text that is not a model throws so the app can fall back to a preset", () => {
   assert.throws(() => decodeModel("not-a-model"));
   assert.throws(() => decodeModel(link({ hello: 1 })));

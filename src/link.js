@@ -65,10 +65,16 @@ export function decodeModel(str) {
   // not pick up Object.prototype or Array.prototype members.
   const support = (s) => (Number.isInteger(s) && SUPPORT_TYPES[s]) || "none";
   const material = (m) => (Object.hasOwn(MATERIALS, m) ? m : "steel");
+  // A joint without a real position would turn every result into NaN, so a
+  // link carrying one is rejected outright and the app falls back to a preset.
+  const position = ([x, y], i) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`Joint ${i + 1} in the link has no valid position`);
+    return { x, y };
+  };
 
   if (json.v !== 2) {
     return normaliseModel({
-      nodes: json.n.map(([x, y, s, fx, fy]) => ({ x, y, support: support(s), fx: finite(fx), fy: finite(fy) })),
+      nodes: json.n.map((row, i) => ({ ...position(row, i), support: support(row[2]), fx: finite(row[3]), fy: finite(row[4]) })),
       members: json.m
         .filter(([a, b]) => isJoint(a) && isJoint(b) && a !== b)
         .map(([a, b, mat, area]) => ({ a, b, material: material(mat), area })),
@@ -83,7 +89,7 @@ export function decodeModel(str) {
     if (kind === "D") c.selfWeight = sw === 1;
     cases.push(c);
   }
-  const nodes = json.n.map(([x, y, s]) => ({ x, y, support: support(s), loads: {} }));
+  const nodes = json.n.map((row, i) => ({ ...position(row, i), support: support(row[2]), loads: {} }));
   for (const c of cases) {
     const rows = json.l?.[c.id];
     if (!Array.isArray(rows)) continue;
