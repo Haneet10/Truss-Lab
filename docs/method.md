@@ -67,11 +67,41 @@ Members without a library section ("generic") keep the original material +
 area model: a solid round bar for `r`, the material's `E` and `Fy`, and the
 same column curve. They are labelled indicative in the app.
 
+## Member sizing
+
+[`src/optimise.js`](../src/optimise.js). Members that share a library
+section form a group and keep their shape family (square HSS, round HSS or
+bar). Candidates are the family's sections that are Class 3 or better in
+axial compression, lightest first.
+
+1. **Strength.** Analyse, then give each group the lightest candidate for
+   which every member passes `Tf ≤ Tr`, `Cf ≤ Cr` and the slenderness limit
+   under its envelope forces. Repeat until the sizes stop changing: member
+   self-weight changes the dead load, and in an indeterminate truss the force
+   split follows the stiffness. A repeated set of sizes is treated as a cycle.
+2. **Settle upward.** Any group that still fails moves to the lightest
+   heavier candidate that passes. Sizes only grow in this phase, so it
+   terminates.
+3. **Deflection.** The largest joint deflection under any specified live or
+   snow case on its own (not dead + live) is held to span/360, the usual
+   NBCC Commentary D limit for members supporting non-brittle finishes. While
+   it is exceeded, every group is tried one size up and the one with the
+   largest deflection drop per added kilogram is kept; strength is then
+   re-settled.
+
+The result is locally minimal: the tests step every group of every preset
+down one size and confirm that strength or deflection then fails. It is
+not a global optimum over all section combinations (that is a discrete
+problem the greedy search does not claim to solve).
+
 ## Tests
 
 `npm test` covers hand calculations (method of joints and sections, `PL/EA`,
 Euler), closed-form section properties, the S16 column curve at both limits
 (squash load and Euler), the combination generator against the NBCC table,
 superposition, self-weight equilibrium, envelopes, share-link round trips
-and hostile links, and that every preset passes every combination in
-equilibrium.
+and hostile links, that every preset passes every combination in
+equilibrium, member sizing against hand-sized tension and compression
+members, local minimality of every sized preset, a shallow truss sized by
+deflection, and the revision log (undo, redo and its plain-language edit
+descriptions).

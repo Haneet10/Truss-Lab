@@ -154,5 +154,7 @@ export function normaliseModel(model) {
   // Drop loads that point at cases that no longer exist.
   const ids = new Set(cases.map((c) => c.id));
   for (const n of nodes) for (const k of Object.keys(n.loads)) if (!ids.has(k) || (!n.loads[k][0] && !n.loads[k][1])) delete n.loads[k];
-  return { nodes, members: model.members.map((m) => ({ ...m })), cases };
+  const out = { nodes, members: model.members.map((m) => ({ ...m })), cases };
+  if (typeof model.title === "string" && model.title.trim()) out.title = model.title.slice(0, 60);
+  return out;
 }

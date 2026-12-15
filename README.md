@@ -10,7 +10,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
-  <img alt="Truss Lab showing an 18 m Pratt footbridge under the factored combination 1.25D + 1.5L: members coloured by tension and compression, a CSA S16 hand-calc sheet for the selected end post, load cases and a member utilisation table on the right" src="docs/screenshot-light.png">
+  <img alt="Truss Lab on its vellum drafting sheet: an 18 m Pratt footbridge after member sizing cut its steel from 879 to 607 kg, members coloured by tension and compression with utilisation labels, millimetre dimension strings, a revision block and title block on the sheet, and the CSA S16 hand calc for the governing end post in the panel" src="docs/screenshot-light.png">
 </picture>
 
 ## What it does
@@ -20,6 +20,9 @@
 - **Code combinations.** The ultimate and serviceability combinations of NBCC 2020 Table 4.1.3.2.-A are generated from your cases, including the 0.9D uplift checks and companion loads. Wind cases are treated as alternatives.
 - **Real steel sections.** Square and round HSS (350W Class C) and round bar (300W), with properties computed from their geometry.
 - **CSA S16 checks.** Tension and compression resistance, the column curve, and slenderness limits on every member under every ultimate combination. The worst result is kept as an envelope with its governing combination.
+- **Sizes members for you.** One click picks the lightest section for each group of members that passes every ultimate combination, then stiffens until live or snow deflection is within span/360. It shows the mass saved, how it converged, and what changed.
+- **A drafting sheet, not a dashboard.** Vellum and blueprint themes, a sheet border with zone references, dimension strings in millimetres, and a title block that carries the drawing title, scale, date, revision and code-check status.
+- **Every edit is a revision.** Undo and redo move through a revision block (0, A, B, C…) that describes each edit in plain words, such as "Moved joint 4 to (9.0, 3.5) m". Click a revision to go back to it.
 - **Shows its working.** Select a member to see a short hand calc with λ, Cr, Tr, the factored force and the combination it came from.
 - **Step through results.** A picker on the drawing shows any case, combination or the design envelope. `[` and `]` step through them, and the drawing eases between results instead of jumping.
 - **Stability diagnostics.** The app shows Maxwell's count `m + r − 2j`. If the stiffness matrix is singular, it names the joint that can move freely.
@@ -38,6 +41,11 @@
 | Load | `L` | Click a joint to add 10 kN down to the active load case, then edit Fx / Fy in the panel |
 | Results | `[` `]` `E` | Step through cases and combinations; `E` returns to the design envelope |
 | Fit | `F` | Fit the drawing to the screen |
+| Undo / redo | `Ctrl` `Z` / `Ctrl` `Shift` `Z` | Step through revisions |
+| Shortcuts | `?` | Show every shortcut and replay the tour |
+| Theme | `T` | Switch between vellum and blueprint |
+
+First visit opens on a solved footbridge with a five-step tour. On a phone, the member check opens as a bottom sheet you can swipe down.
 
 Pick a load case in the panel to make it active: the Load tool and the joint inspector edit that case. Click any member, or its row in the table, to change its section and see its design check.
 
@@ -51,7 +59,7 @@ Pick a load case in the panel to make it active: the Load tool and the joint ins
 
 Units are m, kN, MPa and mm². **Assumptions:** pin-jointed members carrying axial force only, loads applied at the joints, linear-elastic material and small displacements. Connections, net-section fracture and joint eccentricity are not checked. Treat the result as a design aid, not a substitute for an engineer's review.
 
-The full method, the combination table and the section-property derivation are in [docs/method.md](docs/method.md). The plan for the next stages (sizing optimiser, 3D space trusses, frames) is in [docs/roadmap.md](docs/roadmap.md).
+The full method, the combination table and the section-property derivation are in [docs/method.md](docs/method.md). Member sizing ([`src/optimise.js`](src/optimise.js)) is described there too. The plan for the next stages (sizing groups by role, 3D space trusses, frames) is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Tests
 
@@ -67,6 +75,8 @@ The suite uses Node's built-in test runner, so there is nothing to install. Resu
 - The combination generator against the NBCC table, superposition of factored cases and self-weight equilibrium
 - Every preset passes every combination and is in equilibrium; wind uplift reverses the roof's bottom chord
 - Share links round-trip, version-1 links still open, and hostile links fall back to safe defaults
+- Sizing picks the hand-sized chord (A ≥ Tf/φFy) and diagonal, every sized preset is locally minimal, and a shallow truss is stiffened to span/360
+- The revision log undoes, redoes and describes each kind of edit
 
 ## Running locally
 
@@ -79,14 +89,19 @@ npm start            # or: python -m http.server
 ## Project layout
 
 ```
-index.html            app shell
-styles.css            light/dark theme, layout
+index.html            app shell: sheet, title block, revision block, panel, shortcuts
+styles.css            vellum and blueprint themes, layout, phone bottom sheet
+fonts/                IBM Plex Mono and Plex Sans Condensed (SIL OFL 1.1)
 src/solver.js         direct stiffness solver, cases, combinations, envelope (pure, tested)
 src/loads.js          load cases, NBCC combinations, self-weight
 src/sections.js       HSS and bar library, CSA S16 resistances
 src/link.js           share-link encoding
 src/presets.js        starter design problems
-src/app.js            SVG editor, result picker, panel and hand-calc sheet
+src/optimise.js       member sizing: strength, then span/360 deflection
+src/history.js        revision log behind undo and redo
+src/revisions.js      plain-language description of an edit
+src/tour.js           first-visit guided tour
+src/app.js            SVG editor, drafting sheet, result picker, panel and hand-calc sheet
 tests/                hand-checked test cases
 docs/                 method, roadmap, screenshots
 .github/workflows/    CI: tests on every push and PR, then deploy to GitHub Pages
@@ -94,4 +109,4 @@ docs/                 method, roadmap, screenshots
 
 ## License
 
-MIT
+MIT. The bundled IBM Plex fonts are under the SIL Open Font License 1.1 ([fonts/OFL.txt](fonts/OFL.txt)).

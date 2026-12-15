@@ -10,7 +10,8 @@ import { KINDS, normaliseModel } from "./loads.js";
  *     n: [[x, y, supportIndex]],
  *     m: [[a, b, sectionKey | 0, material, area]],
  *     c: [[id, kind, name, selfWeight]],
- *     l: { caseId: [[joint, fx, fy]] } }
+ *     l: { caseId: [[joint, fx, fy]] },
+ *     t: drawing title (optional) }
  * Version 1 (no "v"): n: [[x, y, supportIndex, fx, fy]], m: [[a, b, material, area]].
  */
 
@@ -34,6 +35,7 @@ export function encodeModel(model) {
     c: model.cases.map((c) => [c.id, c.kind, c.name, c.selfWeight ? 1 : 0]),
     l,
   };
+  if (model.title) compact.t = model.title;
   return b64(JSON.stringify(compact));
 }
 
@@ -94,5 +96,5 @@ export function decodeModel(str) {
         ? { a, b, section }
         : { a, b, material: material(mat), area: Number.isFinite(area) && area > 0 ? area : 4000 }
     );
-  return normaliseModel({ nodes, members, cases });
+  return normaliseModel({ nodes, members, cases, title: typeof json.t === "string" ? json.t : undefined });
 }

@@ -2,19 +2,25 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Truss Lab · interactive 2D truss solver</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Truss Lab · 2D steel truss design in the browser</title>
   <meta name="description" content="Draw a 2D steel truss, give it dead, live, snow and wind loads, and see every NBCC load combination checked against CSA S16 as you drag. Direct stiffness method, in the browser.">
-  <meta name="theme-color" content="#0d1117">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 26h26M3 26l7-12 6 12 6-12 7 12M10 14h12' fill='none' stroke='%234cc2ff' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#f3efe4">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23143d6b'/%3E%3Cpath d='M4 24h24M4 24l6-11 6 11 6-11 6 11M10 13h12' fill='none' stroke='%23f3efe4' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/ibm-plex-sans-condensed-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <script>
+    // Apply the saved theme before first paint so the sheet never flashes the wrong paper.
+    try { const t = localStorage.getItem("truss-theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
+  </script>
 </head>
 <body>
+  <a class="skip" href="#canvas">Skip to drawing</a>
   <header class="bar">
     <div class="brand">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 26h26M3 26l7-12 6 12 6-12 7 12M10 14h12"/></svg>
-      <span>Truss Lab</span>
-      <span class="tag">DWG TL-01</span>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 24h24M4 24l6-11 6 11 6-11 6 11M10 13h12"/></svg>
+      <span class="word">Truss&nbsp;Lab</span>
     </div>
     <nav class="tools" role="toolbar" aria-label="Editing tools">
       <button data-tool="select" title="Select and move (V)"><kbd>V</kbd>Select</button>
@@ -24,16 +30,21 @@
       <button data-tool="load" title="Add 10 kN load (L)"><kbd>L</kbd>Load</button>
     </nav>
     <div class="actions">
-      <label class="sr-only" for="preset">Preset</label>
-      <select id="preset" title="Load a starter truss"></select>
-      <button id="share" title="Copy a link to this truss">Share</button>
-      <button id="export" title="Download as JSON">Export</button>
-      <button id="theme" title="Toggle light/dark" aria-label="Toggle theme"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5a6.5 6.5 0 0 1 0 13z" fill="currentColor"/></svg></button>
+      <div class="seg" role="group" aria-label="History">
+        <button id="undo" class="icon" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8h-3"/></svg></button>
+        <button id="redo" class="icon" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10.5 3.5 3 3-3 3"/><path d="M13.5 6.5h-7a4 4 0 0 0 0 8h3"/></svg></button>
+      </div>
+      <label class="sr-only" for="preset">Open a design problem</label>
+      <select id="preset" title="Open a design problem"></select>
+      <button id="share" class="txt" title="Copy a link to this truss"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5 9.5 6.5"/><path d="M7 4.5 8.6 2.9a2.9 2.9 0 0 1 4.1 4.1L11.1 8.6"/><path d="M9 11.5 7.4 13.1a2.9 2.9 0 0 1-4.1-4.1L4.9 7.4"/></svg><span>Share</span></button>
+      <button id="export" class="txt hide-phone" title="Download model and results as JSON"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8m-3.5-3.5L8 10.5 11.5 7"/><path d="M2.5 11.5v2h11v-2"/></svg><span>Export</span></button>
+      <button id="keysBtn" class="icon" title="Keyboard shortcuts and tour (?)" aria-label="Keyboard shortcuts and tour" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8.5" rx="1"/><path d="M4 7h1m2 0h1m2 0h1m-7 2.5h7"/></svg></button>
+      <button id="theme" class="icon" title="Switch between vellum and blueprint" aria-label="Switch between vellum and blueprint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" class="fill"/></svg></button>
     </div>
   </header>
 
   <main class="layout">
-    <section class="sheet" aria-label="Drawing area">
+    <section class="sheet" id="sheet" aria-label="Drawing sheet">
       <svg id="canvas" tabindex="0" aria-label="Truss drawing. Use the tools above to add joints and members."></svg>
       <div class="viewbar" role="group" aria-label="Result shown on the drawing">
         <span class="viewkind" id="viewKind" aria-hidden="true"></span>
@@ -45,12 +56,37 @@
         </div>
         <div class="hint" id="hint"></div>
       </div>
+
+      <section class="revs" aria-labelledby="revsTitle">
+        <h2 id="revsTitle" class="sr-only">Revisions</h2>
+        <table>
+          <thead><tr><th scope="col">Rev</th><th scope="col">Description</th></tr></thead>
+          <tbody id="revList"></tbody>
+        </table>
+      </section>
+
       <div class="legend">
         <span><i class="sw t" aria-hidden="true"></i>Tension</span>
         <span><i class="sw c" aria-hidden="true"></i>Compression</span>
-        <span class="wnote">Width ∝ <output id="widthNote">|N|</output></span>
+        <span class="wnote">Weight ∝ <output id="widthNote">|N|</output></span>
         <label class="defl"><input type="checkbox" id="showDeformed" checked> Deformed ×<output id="deformScale">1</output></label>
       </div>
+
+      <section class="titleblock" aria-label="Title block">
+        <div class="tb-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path d="M4 24h24M4 24l6-11 6 11 6-11 6 11M10 13h12"/></svg>
+        </div>
+        <div class="tb-title">
+          <label for="title">Title</label>
+          <input id="title" maxlength="60" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="tb-cell"><span>Dwg no.</span><b>TL-01</b></div>
+        <div class="tb-cell tb-scale"><span>Scale</span><b id="tbScale">–</b></div>
+        <div class="tb-cell tb-date"><span>Date</span><b id="tbDate">–</b></div>
+        <div class="tb-cell tb-rev"><span>Rev</span><b id="tbRev">0</b></div>
+        <div class="tb-cell tb-check"><span>CSA S16</span><b id="tbCheck">–</b></div>
+        <div class="tb-cell tb-mass"><span>Steel</span><b id="tbMass">–</b></div>
+      </section>
     </section>
 
     <aside class="panel">
@@ -61,12 +97,27 @@
         <dl class="kv" id="summary"></dl>
       </section>
 
-      <section id="inspector" hidden>
-        <h2 id="inspectorTitle">Selection</h2>
+      <section id="inspector" class="inspector" hidden aria-labelledby="inspectorTitle">
+        <div class="bs-head">
+          <button class="bs-grip" id="bsGrip" aria-label="Expand or collapse the inspector" aria-expanded="true"><i aria-hidden="true"></i></button>
+          <h2 id="inspectorTitle">Selection</h2>
+          <button class="bs-close" id="bsClose" title="Close (Esc)" aria-label="Close inspector"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9"/></svg></button>
+        </div>
         <div id="inspectorBody" class="form"></div>
       </section>
 
-      <section>
+      <section id="sizing" class="sizing">
+        <h2>Member sizing</h2>
+        <p class="note first">Members that share a section are sized together: the lightest section in their family that passes every ultimate combination, then stiffer until live or snow deflection is within span/360.</p>
+        <dl class="kv" id="sizeState"></dl>
+        <div class="size-act">
+          <button class="primary" id="sizeBtn">Size members</button>
+          <span class="size-msg" id="sizeMsg" role="status"></span>
+        </div>
+        <div id="sizeResult"></div>
+      </section>
+
+      <section id="casesSection">
         <h2>Load cases</h2>
         <ul class="cases" id="caseList"></ul>
         <div class="case-editor" id="caseEditor"></div>
@@ -81,7 +132,7 @@
         </details>
       </section>
 
-      <section>
+      <section id="membersSection">
         <h2>Members</h2>
         <div class="table-wrap">
           <table id="members">
@@ -105,10 +156,60 @@
         Direct stiffness method · pin-jointed members · linear elastic, small displacements.
         Checks: CSA S16-19 gross-section tension (13.2) and compression (13.3.1, K = 1), slenderness (10.4.2).
         Connections and net-section fracture are not checked.
-        <a href="https://github.com/Haneet10/Truss-Lab">Source</a>
+        <span class="foot-links"><button class="link" id="footTour">Take the tour</button> · <a href="https://github.com/Haneet10/Truss-Lab">Source and method</a></span>
       </footer>
     </aside>
   </main>
+
+  <dialog id="keys" aria-labelledby="keysTitle">
+    <header>
+      <h2 id="keysTitle">Shortcuts</h2>
+      <button class="bs-close" id="keysClose" aria-label="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9"/></svg></button>
+    </header>
+    <div class="keys-grid">
+      <section>
+        <h3>Tools</h3>
+        <dl>
+          <dt><kbd>V</kbd></dt><dd>Select, drag joints, pan</dd>
+          <dt><kbd>J</kbd></dt><dd>Place a joint</dd>
+          <dt><kbd>M</kbd></dt><dd>Draw members joint to joint</dd>
+          <dt><kbd>S</kbd></dt><dd>Cycle a support</dd>
+          <dt><kbd>L</kbd></dt><dd>Add 10 kN to the active case</dd>
+        </dl>
+      </section>
+      <section>
+        <h3>Results</h3>
+        <dl>
+          <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous / next result</dd>
+          <dt><kbd>E</kbd></dt><dd>Design envelope</dd>
+          <dt><kbd>F</kbd></dt><dd>Fit drawing to sheet</dd>
+          <dt><kbd>D</kbd></dt><dd>Show or hide deformed shape</dd>
+        </dl>
+      </section>
+      <section>
+        <h3>Edit</h3>
+        <dl>
+          <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo one revision</dd>
+          <dt><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Z</kbd></dt><dd>Redo</dd>
+          <dt><kbd>Del</kbd></dt><dd>Delete selection</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Stop drawing, clear selection</dd>
+        </dl>
+      </section>
+      <section>
+        <h3>Sheet</h3>
+        <dl>
+          <dt><kbd>?</kbd></dt><dd>This sheet</dd>
+          <dt><kbd>T</kbd></dt><dd>Vellum or blueprint</dd>
+          <dt>Wheel</dt><dd>Zoom about the cursor</dd>
+          <dt>Drag</dt><dd>Pan on empty paper</dd>
+        </dl>
+      </section>
+    </div>
+    <footer>
+      <button id="tourBtn" class="primary">Take the 30-second tour</button>
+      <span>On a phone: tap a member to open its check in the bottom sheet, swipe the sheet down to tuck it away.</span>
+    </footer>
+  </dialog>
 
   <script type="module" src="src/app.js"></script>
 </body>

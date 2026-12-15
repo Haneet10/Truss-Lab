@@ -109,12 +109,12 @@ function roof() {
 }
 
 export const PRESETS = {
-  pratt: { label: "Pratt bridge", build: () => chordTruss(6, 3, 3, "pratt") },
-  howe: { label: "Howe bridge", build: () => chordTruss(6, 3, 3, "howe") },
-  warren: { label: "Warren bridge", build: () => warren(5, 3, 2.6) },
-  roof: { label: "Fink roof", build: roof },
-  cantilever: { label: "Cantilever bracket", build: cantilever },
-  blank: { label: "Blank sheet", build: () => ({ nodes: [], members: [] }) },
+  pratt: { label: "Pratt bridge", title: "18 m Pratt footbridge", build: () => chordTruss(6, 3, 3, "pratt") },
+  howe: { label: "Howe bridge", title: "18 m Howe footbridge", build: () => chordTruss(6, 3, 3, "howe") },
+  warren: { label: "Warren bridge", title: "15 m Warren footbridge", build: () => warren(5, 3, 2.6) },
+  roof: { label: "Fink roof", title: "12 m Fink roof truss, Waterloo", build: roof },
+  cantilever: { label: "Cantilever bracket", title: "Wall-mounted hoist bracket", build: cantilever },
+  blank: { label: "Blank sheet", title: "Untitled truss", build: () => ({ nodes: [], members: [] }) },
 };
 
 /** A fresh copy of a preset in the current model shape. */
@@ -123,6 +123,7 @@ export function buildPreset(key) {
   return normaliseModel({
     nodes: m.nodes.map((n) => ({ ...n, loads: { ...n.loads } })),
     members: m.members.map((mem) => (mem.section ? { a: mem.a, b: mem.b, section: mem.section } : { a: mem.a, b: mem.b, material: "steel", area: 4000 })),
+    title: PRESETS[key].title,
     cases: m.cases ?? [{ id: "D", kind: "D", name: "Dead", selfWeight: true }, { id: "L", kind: "L", name: "Live" }],
   });
 }

@@ -3,6 +3,10 @@ import { SECTIONS, SECTION_GROUPS, checkMember, SLENDERNESS_LIMIT, PHI } from ".
 import { KINDS, nextCaseId, caseTotal } from "./loads.js";
 import { PRESETS, buildPreset } from "./presets.js";
 import { decodeModel, encodeModel, isLegacyLink } from "./link.js";
+import { History, revisionLetter } from "./history.js";
+import { describeChange } from "./revisions.js";
+import { sizeMembers, liveDeflection } from "./optimise.js";
+import { startTour, refreshTour, tourActive } from "./tour.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SNAP = 0.5; // m
@@ -17,6 +21,8 @@ const HINTS = {
   support: "Click a joint to cycle: free → pin → roller (vertical) → roller (horizontal)",
   load: "Click a joint to add 10 kN downward to the active load case",
 };
+const COMMIT_IDLE_MS = 500; // typing and stepping inputs settle into one revision
+const TOUR_KEY = "truss-tour-v1";
 const COLOR_VAR = { t: "--tension", c: "--compression", z: "--zero", n: "--zero" };
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -38,6 +44,8 @@ const state = {
   frame: null, // what the drawing shows now
   tween: null, // { from, to, start }
 };
+const revs = new History(120);
+const isPhone = () => matchMedia("(max-width: 900px)").matches;
 
 /* ---------- helpers ---------- */
 
@@ -141,9 +149,9 @@ function fitView() {
   const w = Math.max(maxX - minX, 2);
   const hgt = Math.max(maxY - minY, 2);
   const small = Math.min(r.width, r.height) < 500;
-  const padX = small ? 26 : 110;
-  const padTop = small ? 92 : 120; // clear the view bar
-  const padBottom = small ? 70 : 110;
+  const padX = small ? 34 : 120;
+  const padTop = small ? 104 : 150; // clear the view bar and revision block
+  const padBottom = small ? 84 : r.width > 760 ? 160 : 190; // clear the legend and title block
   const scale = Math.min((r.width - 2 * padX) / w, (r.height - padTop - padBottom) / hgt, 140);
   state.cam = {
     scale,
@@ -289,10 +297,95 @@ function drawGrid(g, w, hgt) {
   const [ax, ay] = toScreen(0, 0);
   el("line", { x1: ax, y1: 0, x2: ax, y2: hgt, class: "axis" }, g);
   el("line", { x1: 0, y1: ay, x2: w, y2: ay, class: "axis" }, g);
-  const every = scale > 45 ? 1 : scale > 20 ? 2 : 5;
-  for (let x = Math.ceil(x0 / every) * every; x <= x1; x += every) {
-    const [px] = toScreen(x, 0);
-    el("text", { x: px + 3, y: Math.min(Math.max(ay + 12, 12), hgt - 4), class: "axis-label" }, g).textContent = `${x} m`;
+}
+
+/**
+ * Drafting dimensions: a chain along the foot of the truss between distinct
+ * joint positions, an overall span, and the overall height on the left.
+ * Values in millimetres, as on a steel drawing.
+ */
+function drawDimensions(g) {
+  const { nodes } = state.model;
+  if (nodes.length < 2) return;
+  const xs = [...new Set(nodes.map((n) => Math.round(n.x * 1000) / 1000))].sort((a, b) => a - b);
+  const ys = nodes.map((n) => n.y);
+  const [x0, x1, y0, y1] = [xs[0], xs.at(-1), Math.min(...ys), Math.max(...ys)];
+  const [, base] = toScreen(0, y0);
+  const hasLoadBelow = state.frame?.loads?.some(([fx, fy]) => fy < -1e-9 || Math.abs(fx) > 1e-9);
+  const yChain = base + (hasLoadBelow ? 92 : 64);
+  const yTotal = yChain + 26;
+  const mm = (v) => Math.round(v * 1000).toLocaleString("en-CA").replace(/,/g, " ");
+  const dim = (ax, bx, y, text, ext) => {
+    if (bx - ax < 1) return;
+    el("line", { x1: ax, y1: y, x2: bx, y2: y, class: "dim" }, g);
+    for (const x of [ax, bx]) {
+      el("line", { x1: x - 4, y1: y + 4, x2: x + 4, y2: y - 4, class: "dim-tick" }, g);
+      if (ext) el("line", { x1: x, y1: ext, x2: x, y2: y + 5, class: "dim-ext" }, g);
+    }
+    if (bx - ax > text.length * 6.2 + 8) el("text", { x: (ax + bx) / 2, y: y - 4, "text-anchor": "middle", class: "dim-text" }, g).textContent = text;
+  };
+  if (x1 - x0 > 1e-6) {
+    const chain = xs.length <= 16 && xs.every((x, i) => i === 0 || (x - xs[i - 1]) * state.cam.scale > 34);
+    if (chain && xs.length > 2) {
+      for (let i = 1; i < xs.length; i++) dim(toScreen(xs[i - 1], 0)[0], toScreen(xs[i], 0)[0], yChain, mm(xs[i] - xs[i - 1]), base + 10);
+      dim(toScreen(x0, 0)[0], toScreen(x1, 0)[0], yTotal, mm(x1 - x0), null);
+    } else {
+      dim(toScreen(x0, 0)[0], toScreen(x1, 0)[0], yChain, mm(x1 - x0), base + 10);
+    }
+  }
+  if (y1 - y0 > 1e-6) {
+    const left = nodes.filter((n) => n.x <= x0 + 1e-6);
+    const [lx] = toScreen(x0, 0);
+    const x = lx - (left.some((n) => n.support !== "none") ? 58 : 40);
+    const [, top] = toScreen(0, y1);
+    el("line", { x1: x, y1: top, x2: x, y2: base, class: "dim" }, g);
+    for (const y of [top, base]) {
+      el("line", { x1: x - 4, y1: y + 4, x2: x + 4, y2: y - 4, class: "dim-tick" }, g);
+      el("line", { x1: x - 5, y1: y, x2: x + 12, y2: y, class: "dim-ext" }, g);
+    }
+    if (base - top > 50) {
+      const cy = (top + base) / 2;
+      el("text", { x: x - 5, y: cy, "text-anchor": "middle", transform: `rotate(-90 ${x - 5} ${cy})`, class: "dim-text" }, g).textContent = mm(y1 - y0);
+    }
+  }
+}
+
+/** Sheet border with zone references, as on a drafting sheet. Drawn in screen space. */
+function drawFrame(g, w, hgt) {
+  const small = w < 600;
+  const o = small ? 4 : 6;
+  const i = small ? 12 : 18;
+  // Mask the grid outside the inner border with paper.
+  el("path", { d: `M0 0H${w}V${hgt}H0Z M${i} ${i}V${hgt - i}H${w - i}V${i}Z`, "fill-rule": "evenodd", style: "fill:var(--paper)" }, g);
+  el("rect", { x: o + 0.5, y: o + 0.5, width: w - 2 * o - 1, height: hgt - 2 * o - 1, class: "frame-outer" }, g);
+  el("rect", { x: i, y: i, width: w - 2 * i, height: hgt - 2 * i, class: "frame-inner" }, g);
+  const cols = Math.max(2, Math.round((w - 2 * i) / 190));
+  const rows = Math.max(2, Math.round((hgt - 2 * i) / 190));
+  const cw = (w - 2 * i) / cols;
+  const rh = (hgt - 2 * i) / rows;
+  for (let k = 0; k <= cols; k++) {
+    const x = i + k * cw;
+    if (k > 0 && k < cols) {
+      el("line", { x1: x, y1: o, x2: x, y2: i, class: "zone-tick" }, g);
+      el("line", { x1: x, y1: hgt - i, x2: x, y2: hgt - o, class: "zone-tick" }, g);
+    }
+    if (k < cols && !small) {
+      for (const y of [o + (i - o) / 2 + 3, hgt - i + (i - o) / 2 + 3]) {
+        el("text", { x: x + cw / 2, y, "text-anchor": "middle", class: "zone-label" }, g).textContent = String(k + 1);
+      }
+    }
+  }
+  for (let k = 0; k <= rows; k++) {
+    const y = i + k * rh;
+    if (k > 0 && k < rows) {
+      el("line", { x1: o, y1: y, x2: i, y2: y, class: "zone-tick" }, g);
+      el("line", { x1: w - i, y1: y, x2: w - o, y2: y, class: "zone-tick" }, g);
+    }
+    if (k < rows && !small) {
+      for (const x of [o + (i - o) / 2, w - i + (i - o) / 2]) {
+        el("text", { x, y: y + rh / 2 + 3, "text-anchor": "middle", class: "zone-label" }, g).textContent = String.fromCharCode(65 + k);
+      }
+    }
   }
 }
 
@@ -339,6 +432,8 @@ function render(frame = state.frame) {
   svg.replaceChildren();
   const { model } = state;
   drawGrid(el("g", {}, svg), r.width, r.height);
+
+  if (state.cam.scale >= 14) drawDimensions(el("g", { class: "dims", "aria-hidden": "true" }, svg));
 
   // deformed shape
   if (state.showDeformed && frame.deformed) {
@@ -424,13 +519,20 @@ function render(frame = state.frame) {
     const [hx, hy] = toScreen(snap(state.hover[0]), snap(state.hover[1]));
     el("circle", { cx: hx, cy: hy, r: 3, class: "cursor-dot" }, svg);
   }
+  if (!model.nodes.length) {
+    el("text", { x: r.width / 2, y: r.height / 2, "text-anchor": "middle", class: "empty-note" }, svg).textContent =
+      "Blank sheet · press J and click to place joints, or open a design problem above";
+  }
+  drawFrame(el("g", { "aria-hidden": "true" }, svg), r.width, r.height);
+  renderScale();
+  refreshTour();
 }
 
 /* ---------- view picker ---------- */
 
 function viewOptions() {
   const a = state.analysis;
-  const opts = [{ key: "env", label: "Envelope · all ULS combinations", group: "Design" }];
+  const opts = [{ key: "env", label: "Design envelope (ULS)", group: "Design" }];
   for (const c of state.model.cases) opts.push({ key: `case:${c.id}`, label: `${c.id} · ${c.name}`, group: "Load cases (specified)" });
   if (a?.ok) {
     for (const c of a.combos) opts.push({ key: `combo:${c.id}`, label: `${c.id} · ${c.label}`, group: c.type === "ULS" ? "Ultimate (factored)" : "Serviceability" });
@@ -534,6 +636,7 @@ function renderPanel() {
   }
   $("summary").replaceChildren(...dl(rows));
 
+  renderSizing();
   renderCases();
   renderCombos();
   renderMemberTable();
@@ -789,8 +892,10 @@ function renderInspector() {
   if (!sel) {
     box.hidden = true;
     inspectorKey = "";
+    document.body.classList.remove("sheet-open");
     return;
   }
+  document.body.classList.add("sheet-open");
   // Rebuild only when the selected item changes so typing keeps focus.
   const key = `${sel.type}:${sel.index}:${state.model.nodes.length}:${state.model.members.length}:${state.activeCase}`;
   const typing = box.contains(document.activeElement) && document.activeElement.matches("input");
@@ -799,6 +904,7 @@ function renderInspector() {
     if (calc && state.analysis.ok && sel.type === "member") calc.replaceWith(calcSheet(sel.index));
     return;
   }
+  if (inspectorKey.split(":").slice(0, 2).join(":") !== key.split(":").slice(0, 2).join(":")) setCollapsed(false);
   inspectorKey = key;
   box.hidden = false;
   const body = $("inspectorBody");
@@ -871,7 +977,9 @@ function update() {
   render();
   renderViewPicker();
   renderPanel();
+  renderTitleBlock();
   saveToHash();
+  scheduleCommit();
 }
 
 function select(sel) {
@@ -975,7 +1083,11 @@ svg.addEventListener("pointermove", (evt) => {
   if (d?.type === "pan" || state.tool === "member" || state.tool === "node") render();
 });
 
-svg.addEventListener("pointerup", () => (state.drag = null));
+svg.addEventListener("pointerup", () => {
+  const wasNode = state.drag?.type === "node";
+  state.drag = null;
+  if (wasNode) commit();
+});
 svg.addEventListener("pointerleave", () => {
   state.hover = null;
   if (!state.drag) render();
@@ -1000,9 +1112,30 @@ svg.addEventListener(
 
 const KEY_TOOLS = { v: "select", j: "node", m: "member", s: "support", l: "load" };
 document.addEventListener("keydown", (evt) => {
-  if (evt.target.matches?.("input, select, textarea") || evt.metaKey || evt.ctrlKey || evt.altKey) return;
+  const inField = evt.target.matches?.("input, select, textarea");
+  const mod = evt.metaKey || evt.ctrlKey;
+  if (mod && !evt.altKey && !inField) {
+    const k = evt.key.toLowerCase();
+    if (k === "z") {
+      evt.preventDefault();
+      if (evt.shiftKey) redo();
+      else undo();
+    } else if (k === "y") {
+      evt.preventDefault();
+      redo();
+    }
+    return;
+  }
+  if (inField || mod || evt.altKey || $("keys").open || tourActive()) return;
   const k = evt.key.toLowerCase();
-  if (KEY_TOOLS[k]) setTool(KEY_TOOLS[k]);
+  if (evt.key === "?") openKeys();
+  else if (KEY_TOOLS[k]) setTool(KEY_TOOLS[k]);
+  else if (k === "t") toggleTheme();
+  else if (k === "d") {
+    state.showDeformed = !state.showDeformed;
+    $("showDeformed").checked = state.showDeformed;
+    render();
+  }
   else if (k === "[" || k === "]") stepView(k === "]" ? 1 : -1);
   else if (k === "e") setView({ type: "env" });
   else if (k === "escape") {
@@ -1024,11 +1157,14 @@ $("viewPrev").addEventListener("click", () => stepView(-1));
 $("viewNext").addEventListener("click", () => stepView(1));
 
 const presetSel = $("preset");
-presetSel.add(new Option("Load preset…", "", true, true));
+presetSel.add(new Option("Open a design problem…", "", true, true));
 for (const [k, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.label, k));
 presetSel.addEventListener("change", () => {
   if (!presetSel.value) return;
-  loadModel(buildPreset(presetSel.value));
+  flushCommit();
+  const key = presetSel.value;
+  loadModel(buildPreset(key));
+  commit(`Opened “${PRESETS[key].title}”`, { fit: true });
   presetSel.value = "";
 });
 
@@ -1070,16 +1206,19 @@ $("export").addEventListener("click", () => {
 });
 
 const root = document.documentElement;
-try {
-  const saved = localStorage.getItem("truss-theme");
-  if (saved) root.dataset.theme = saved;
-} catch {}
-$("theme").addEventListener("click", () => {
-  const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-  root.dataset.theme = dark ? "light" : "dark";
+const darkNow = () => (root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
+function syncThemeColor() {
+  document.querySelector('meta[name="theme-color"]').content = darkNow() ? "#0a1d33" : "#ebe6d8";
+  $("theme").title = darkNow() ? "Switch to vellum (T)" : "Switch to blueprint (T)";
+}
+function toggleTheme() {
+  root.dataset.theme = darkNow() ? "light" : "dark";
   try { localStorage.setItem("truss-theme", root.dataset.theme); } catch {}
+  syncThemeColor();
   render();
-});
+}
+$("theme").addEventListener("click", toggleTheme);
+syncThemeColor();
 
 new ResizeObserver(() => render()).observe(svg);
 
@@ -1090,9 +1229,364 @@ function loadModel(model) {
   state.activeCase = model.cases[0]?.id;
   state.view = { type: "env" };
   state.frame = null;
+  inspectorKey = "";
   fitView();
   update();
 }
+
+/* ---------- member sizing ---------- */
+
+let lastSizing = null; // { snapshot, result } while the drawing still matches the sized model
+
+function renderSizing() {
+  const a = state.analysis;
+  const rows = [];
+  if (a.ok) {
+    const d = liveDeflection(state.model, a);
+    rows.push([
+      "Live / snow deflection",
+      d.caseId ? `${fmt(d.value * 1000, 1)} mm · ${d.caseId}` : "no L or S case",
+      d.caseId ? (d.ok ? "ok" : "bad") : "",
+    ]);
+    rows.push(["Limit span/360", `${fmt(d.limit * 1000, 1)} mm`]);
+  }
+  $("sizeState").replaceChildren(...dl(rows));
+  $("sizeBtn").disabled = !a.ok || !state.model.members.length;
+  const box = $("sizeResult");
+  if (!lastSizing || lastSizing.snapshot !== JSON.stringify(state.model)) {
+    if (lastSizing) {
+      lastSizing = null;
+      $("sizeMsg").textContent = "";
+    }
+    box.replaceChildren();
+    return;
+  }
+  box.replaceChildren(sizingReport(lastSizing.result));
+}
+
+const short = (key) => SECTIONS[key]?.short ?? key;
+
+function sizingReport(r) {
+  const { before, after, history: steps } = r;
+  const change = (after.mass - before.mass) / before.mass;
+  const out = h("div", { class: "size-out", role: "group", "aria-label": "Sizing result" });
+  out.append(
+    h("div", { class: "size-head" },
+      h("b", { text: `${fmt(before.mass, 0)} → ${fmt(after.mass, 0)} kg` }),
+      h("span", { class: change > 0 ? "up" : "", text: `${change > 0 ? "+" : "−"}${fmt(Math.abs(change) * 100, 0)} %` }),
+      h("small", { text: `${steps.length - 1} re-analys${steps.length - 1 === 1 ? "is" : "es"} · max util. ${fmtUtil(after.maxUtil)} · live ${fmt(after.deflection * 1000, 1)}\u202f/\u202f${fmt(after.deflectionLimit * 1000, 1)}\u00a0mm` })),
+  );
+  // Convergence: steel mass after each re-analysis, the original as a dashed line.
+  const W = 340, H = 64, P = 10;
+  const masses = steps.map((s) => s.mass);
+  const lo = Math.min(...masses) * 0.96, hi = Math.max(...masses) * 1.02;
+  const x = (i) => P + (i * (W - 2 * P)) / Math.max(1, steps.length - 1);
+  const y = (m) => H - 14 - ((m - lo) / (hi - lo || 1)) * (H - 24);
+  const chart = document.createElementNS(SVG_NS, "svg");
+  chart.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  chart.setAttribute("class", "size-chart");
+  chart.setAttribute("aria-hidden", "true");
+  const pts = steps.map((s, i) => [x(i), y(s.mass)]);
+  el("path", { d: `M${pts.map((p) => p.join(",")).join("L")}L${x(steps.length - 1)},${H - 14}L${x(0)},${H - 14}Z`, class: "area" }, chart);
+  el("line", { x1: P, x2: W - P, y1: y(before.mass), y2: y(before.mass), class: "base" }, chart);
+  el("path", { d: `M${pts.map((p) => p.join(",")).join("L")}`, class: "ln" }, chart);
+  steps.forEach((s, i) => el("circle", { cx: pts[i][0], cy: pts[i][1], r: 2.6, class: `pt ${s.phase}` }, chart));
+  el("text", { x: P, y: H - 3 }, chart).textContent = "start";
+  el("text", { x: W - P, y: H - 3, "text-anchor": "end" }, chart).textContent = `step ${steps.length - 1}`;
+  out.append(chart);
+  out.append(
+    h("ul", { class: "size-groups" },
+      ...r.groups.map((g) =>
+        h("li", {},
+          h("span", { class: g.from === g.to ? "same" : "", text: g.from === g.to ? `${short(g.to)} kept` : `${short(g.from)} → ${short(g.to)}` }),
+          h("span", { class: "n", text: `${g.members.length} member${g.members.length === 1 ? "" : "s"}` })))),
+  );
+  return out;
+}
+
+$("sizeBtn").addEventListener("click", () => {
+  const msg = $("sizeMsg");
+  const t0 = performance.now();
+  const r = sizeMembers(state.model);
+  if (!r.ok) {
+    msg.className = "size-msg bad";
+    msg.textContent = r.reason;
+    return;
+  }
+  const ms = performance.now() - t0;
+  flushCommit();
+  const from = state.frame;
+  state.model = r.model;
+  inspectorKey = "";
+  lastSizing = { snapshot: JSON.stringify(r.model), result: r };
+  msg.className = r.notes.length ? "size-msg bad" : "size-msg";
+  msg.textContent = r.notes.length ? r.notes.join(" ") : `Done in ${ms < 10 ? fmt(ms, 1) : fmt(ms, 0)} ms`;
+  update();
+  commit(`Sized members: ${fmt(r.before.mass, 0)} → ${fmt(r.after.mass, 0)} kg`);
+  // Ease line weights from the old sizes to the new ones.
+  state.frame = from;
+  morphTo(computeFrame());
+});
+
+/* ---------- revisions (undo / redo) ---------- */
+
+let commitTimer;
+let applying = false;
+
+function scheduleCommit() {
+  if (applying) return;
+  clearTimeout(commitTimer);
+  commitTimer = setTimeout(() => commit(), COMMIT_IDLE_MS);
+}
+
+/** Record the model as a new revision if it changed since the current one. */
+function commit(label, extra) {
+  clearTimeout(commitTimer);
+  commitTimer = null;
+  if (state.drag?.type === "node") return; // the drag commits once, on release
+  const cur = revs.current;
+  const snap = JSON.stringify(state.model);
+  if (!cur || cur.snapshot === snap) return;
+  revs.record(snap, label ?? describeChange(JSON.parse(cur.snapshot), state.model), extra);
+  renderRevisions();
+}
+
+function flushCommit() {
+  if (commitTimer) commit();
+}
+
+/** True if moving between two revisions crosses one that opened a new drawing. */
+function crossesOpen(fromN, toN) {
+  const [lo, hi] = fromN < toN ? [fromN, toN] : [toN, fromN];
+  return revs.entries.some((e) => e.fit && e.n > lo && e.n <= hi);
+}
+
+function applyEntry(entry, fromN) {
+  if (!entry) return;
+  state.model = JSON.parse(entry.snapshot);
+  const sel = state.selection;
+  if (sel && sel.index >= (sel.type === "node" ? state.model.nodes : state.model.members).length) state.selection = null;
+  state.pending = null;
+  inspectorKey = "";
+  if (crossesOpen(fromN, entry.n)) fitView();
+  applying = true;
+  update();
+  applying = false;
+  renderRevisions();
+}
+
+function undo() {
+  flushCommit();
+  const from = revs.current.n;
+  applyEntry(revs.undo(), from);
+}
+function redo() {
+  flushCommit();
+  const from = revs.current.n;
+  applyEntry(revs.redo(), from);
+}
+function goToRevision(n) {
+  flushCommit();
+  const from = revs.current.n;
+  if (n !== from) applyEntry(revs.goTo(n), from);
+}
+
+function renderRevisions() {
+  const cur = revs.current;
+  if (!cur) return;
+  $("revList").replaceChildren(
+    ...revs.recent(4).map((e) =>
+      h(
+        "tr",
+        { class: e.n === cur.n ? "cur" : e.undone ? "undone" : "past" },
+        h("td", { class: "rl", text: e.letter }),
+        h("td", {}, h("button", {
+          text: e.label,
+          title: e.n === cur.n ? `Revision ${e.letter} (current): ${e.label}` : `Go to revision ${e.letter}: ${e.label}`,
+          "aria-current": e.n === cur.n ? "true" : undefined,
+          onclick: () => goToRevision(e.n),
+        })),
+      )
+    )
+  );
+  $("undo").disabled = !revs.canUndo;
+  $("redo").disabled = !revs.canRedo;
+  const letter = revisionLetter(cur.n);
+  $("tbRev").textContent = letter;
+  $("undo").title = revs.canUndo ? `Undo “${cur.label}” (Ctrl+Z)` : "Nothing to undo";
+  const next = revs.entries[revs.cursor + 1];
+  $("redo").title = next ? `Redo “${next.label}” (Ctrl+Shift+Z)` : "Nothing to redo";
+}
+
+$("undo").addEventListener("click", undo);
+$("redo").addEventListener("click", redo);
+
+/* ---------- title block ---------- */
+
+const titleInput = $("title");
+titleInput.placeholder = "Untitled truss";
+titleInput.addEventListener("input", () => {
+  const v = titleInput.value.replace(/\s+/g, " ").trimStart();
+  if (v) state.model.title = v;
+  else delete state.model.title;
+  saveToHash();
+  scheduleCommit();
+});
+titleInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === "Escape") titleInput.blur();
+});
+titleInput.addEventListener("blur", () => flushCommit());
+
+function renderTitleBlock() {
+  const a = state.analysis;
+  if (document.activeElement !== titleInput) titleInput.value = state.model.title ?? "";
+  const chk = $("tbCheck");
+  if (!state.model.members.length) {
+    chk.textContent = "–";
+    chk.className = "";
+  } else if (!a.ok) {
+    chk.textContent = "Unstable";
+    chk.className = "bad";
+  } else {
+    const over = a.envelope.members.filter((m) => !m.ok).length;
+    chk.textContent = over ? `${over} fail` : "Pass";
+    chk.className = over ? "bad" : "ok";
+  }
+  $("tbMass").textContent = a.ok ? (a.mass >= 1000 ? `${fmt(a.mass / 1000, 2)} t` : `${fmt(a.mass, 0)} kg`) : "–";
+}
+
+/** Drawing scale at 96 CSS px per inch, rounded to two significant figures. */
+function renderScale() {
+  const mmPerPx = 25.4 / 96;
+  const n = 1000 / (state.cam.scale * mmPerPx);
+  const p = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1);
+  $("tbScale").textContent = `1:${Math.round(n / p) * p}`;
+}
+
+/* ---------- keyboard sheet and tour ---------- */
+
+const keys = $("keys");
+function openKeys() {
+  if (!keys.open) keys.showModal();
+}
+$("keysBtn").addEventListener("click", openKeys);
+$("keysClose").addEventListener("click", () => keys.close());
+keys.addEventListener("click", (e) => {
+  if (e.target === keys) keys.close(); // click on the backdrop
+});
+$("footTour").addEventListener("click", () => {
+  scrollTo({ top: 0, behavior: "instant" });
+  runTour();
+});
+$("tourBtn").addEventListener("click", () => {
+  keys.close();
+  runTour();
+});
+
+/** Screen rectangle around the middle joint of the top chord, for the tour. */
+function heroJointRect() {
+  const { nodes } = state.model;
+  if (!nodes.length) return null;
+  const xs = nodes.map((n) => n.x);
+  const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const top = Math.max(...nodes.map((n) => n.y));
+  let best = 0;
+  nodes.forEach((n, i) => {
+    const b = nodes[best];
+    const score = Math.abs(n.y - top) * 10 + Math.abs(n.x - mid);
+    if (score < Math.abs(b.y - top) * 10 + Math.abs(b.x - mid)) best = i;
+  });
+  const r = svg.getBoundingClientRect();
+  const [px, py] = toScreen(nodes[best].x, nodes[best].y);
+  return new DOMRect(r.left + px - 16, r.top + py - 16, 32, 32);
+}
+
+function runTour() {
+  if (state.selection && isPhone()) {
+    state.selection = null;
+    update();
+  }
+  const phone = isPhone();
+  startTour(
+    [
+      {
+        target: () => $("sheet"),
+        pad: -2,
+        // Sit in the open paper above the truss rather than on top of it.
+        at: (w) => {
+          const r = $("sheet").getBoundingClientRect();
+          const [, topY] = toScreen(0, Math.max(...state.model.nodes.map((n) => n.y), 0));
+          return { left: r.left + r.width / 2 - w / 2, top: Math.max(r.top + 150, r.top + topY - 230) };
+        },
+        title: "A footbridge, already designed",
+        body: "Every member is checked against CSA S16 for every NBCC load combination. Blue is tension, red is compression, and line weight is how hard the member is working.",
+      },
+      {
+        target: heroJointRect,
+        pad: 4,
+        title: phone ? "Drag a joint" : "Drag any joint",
+        body: "The truss re-solves while you drag, in well under a millisecond. Try lifting the top chord and watch the utilisations change.",
+      },
+      {
+        target: () => document.querySelector(".viewpick"),
+        title: "Step through the results",
+        body: "Show one load case, one factored combination, or the design envelope. The [ and ] keys step through them, and the drawing eases from one to the next.",
+      },
+      {
+        target: () => $("membersSection"),
+        pad: 0,
+        title: "Every member, every combination",
+        body: "Utilisation is the worst factored force over the factored resistance. Select a member to see its hand calc with λ, Cr, Tr and the governing combination.",
+      },
+      {
+        target: () => document.querySelector(".titleblock"),
+        pad: 2,
+        title: "Every edit is a revision",
+        body: phone
+          ? "The title strip keeps the revision letter and the code check. Undo and redo sit at the top of the screen."
+          : "The revision block lists your last edits. Ctrl+Z and Ctrl+Shift+Z step through them, and ? opens every shortcut.",
+      },
+    ],
+    {
+      onEnd: () => {
+        try { localStorage.setItem(TOUR_KEY, "1"); } catch {}
+      },
+    }
+  );
+}
+
+/* ---------- phone bottom sheet ---------- */
+
+const inspector = $("inspector");
+const grip = $("bsGrip");
+function setCollapsed(c) {
+  inspector.classList.toggle("collapsed", c);
+  grip.setAttribute("aria-expanded", String(!c));
+}
+$("bsClose").addEventListener("click", () => {
+  state.selection = null;
+  update();
+});
+let gripStart = null;
+grip.addEventListener("pointerdown", (e) => {
+  gripStart = e.clientY;
+  grip.setPointerCapture(e.pointerId);
+});
+grip.addEventListener("pointerup", (e) => {
+  if (gripStart === null) return;
+  const dy = e.clientY - gripStart;
+  gripStart = null;
+  if (dy > 40) setCollapsed(true);
+  else if (dy < -30) setCollapsed(false);
+  else setCollapsed(!inspector.classList.contains("collapsed"));
+});
+grip.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    setCollapsed(!inspector.classList.contains("collapsed"));
+  }
+});
+grip.addEventListener("click", (e) => e.preventDefault());
 
 /* ---------- boot ---------- */
 
@@ -1102,6 +1596,19 @@ if (hashMatch) {
   try { initial = decodeModel(hashMatch[1]); } catch { initial = null; }
 }
 setTool("select");
+$("tbDate").textContent = new Date().toISOString().slice(0, 10);
 loadModel(initial ?? buildPreset("pratt"));
+revs.reset(JSON.stringify(state.model), initial ? "Opened from a shared link" : "Issued for review");
+clearTimeout(commitTimer);
+renderRevisions();
 // A version-1 link had one set of loads: open it on that case so its numbers read as before.
 if (initial && isLegacyLink(hashMatch[1])) setView({ type: "case", id: "L" }, { animate: false });
+
+// First visit: open on the solved bridge with its governing member's hand calc, then offer the tour.
+let seenTour = true;
+try { seenTour = !!localStorage.getItem(TOUR_KEY); } catch {}
+if (!initial) {
+  const g = state.analysis.ok ? state.analysis.envelope.governing : null;
+  if (g && !isPhone()) select({ type: "member", index: g.index });
+  if (!seenTour) setTimeout(() => runTour(), 700);
+}
