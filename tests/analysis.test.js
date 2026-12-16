@@ -108,10 +108,13 @@ for (const key of Object.keys(PRESETS).filter((k) => k !== "blank")) {
     const r = analyse(model);
     assert.ok(r.ok, r.reason);
     for (const m of r.envelope.members) assert.ok(m.ok, `member ${m.index + 1}: util ${m.util.toFixed(2)}`);
-    // Equilibrium for every combination: ΣR = −ΣF.
+    // Equilibrium for every combination and axis: ΣR = −ΣF.
+    const dim = model.dim === 3 ? 3 : 2;
     for (const c of r.combos) {
-      const Fy = c.F.filter((_, i) => i % 2).reduce((s, v) => s + v, 0);
-      close(c.reactions.reduce((s, x) => s + x.ry, 0), -Fy, 1e-6);
+      ["rx", "ry", "rz"].slice(0, dim).forEach((k, axis) => {
+        const F = c.F.filter((_, i) => i % dim === axis).reduce((s, v) => s + v, 0);
+        close(c.reactions.reduce((s, x) => s + x[k], 0), -F, 1e-6);
+      });
     }
   });
 }

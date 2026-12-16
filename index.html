@@ -54,6 +54,12 @@
           <select id="viewSelect"></select>
           <button id="viewNext" class="step" title="Next result (])" aria-label="Next result"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5 8 6 4.5 9.5"/></svg></button>
         </div>
+        <div class="orient" id="orient" role="group" aria-label="View direction" hidden>
+          <button data-orient="iso" title="Isometric (1)">Iso</button>
+          <button data-orient="front" title="Front, looking along −z (2)">Front</button>
+          <button data-orient="side" title="Side, looking along −x (3)">Side</button>
+          <button data-orient="plan" title="Plan, looking down (4)">Plan</button>
+        </div>
         <div class="hint" id="hint"></div>
       </div>
 
@@ -108,7 +114,20 @@
 
       <section id="sizing" class="sizing">
         <h2>Member sizing</h2>
-        <p class="note first">Members that share a section are sized together: the lightest section in their family that passes every ultimate combination, then stiffer until live or snow deflection is within span/360.</p>
+        <p class="note first">Each group gets the lightest section in its family that passes every ultimate combination, then a stiffer one until live or snow deflection is within span/360.</p>
+        <div class="grp-head">
+          <span id="grpLabel">Groups</span>
+          <div class="seg2" role="group" aria-labelledby="grpLabel">
+            <button id="grpRole" aria-pressed="false" title="Top chord, bottom chord, verticals and diagonals, read from the geometry">By role</button>
+            <button id="grpSection" aria-pressed="true" title="Members that share a section size together">By section</button>
+          </div>
+        </div>
+        <table class="groups" id="groupTable">
+          <caption class="sr-only">Sizing groups with shape family, worst utilisation and lock</caption>
+          <thead><tr><th scope="col">Group</th><th scope="col">Family</th><th scope="col">Util.</th><th scope="col"><span class="sr-only">Lock</span></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="note grp-note" id="groupNote"></p>
         <dl class="kv" id="sizeState"></dl>
         <div class="size-act">
           <button class="primary" id="sizeBtn">Size members</button>
@@ -147,13 +166,13 @@
         <h2>Reactions</h2>
         <table id="reactions">
           <caption class="sr-only">Support reactions at each restrained joint</caption>
-          <thead><tr><th scope="col">Joint</th><th scope="col"><abbr title="Horizontal reaction">Rx</abbr> (kN)</th><th scope="col"><abbr title="Vertical reaction">Ry</abbr> (kN)</th><th scope="col" id="rHead"></th></tr></thead>
+          <thead><tr><th scope="col">Joint</th><th scope="col"><abbr id="rxAbbr" title="Horizontal reaction">Rx</abbr> (kN)</th><th scope="col"><abbr title="Vertical reaction">Ry</abbr> (kN)</th><th scope="col" id="rzHead" hidden><abbr title="Reaction along z">Rz</abbr> (kN)</th><th scope="col" id="rHead"></th></tr></thead>
           <tbody></tbody>
         </table>
       </section>
 
       <footer class="foot">
-        Direct stiffness method · pin-jointed members · linear elastic, small displacements.
+        Direct stiffness method · plane and space pin-jointed trusses · linear elastic, small displacements.
         Checks: CSA S16-19 gross-section tension (13.2) and compression (13.3.1, K = 1), slenderness (10.4.2).
         Connections and net-section fracture are not checked.
         <span class="foot-links"><button class="link" id="footTour">Take the tour</button> · <a href="https://github.com/Haneet10/Truss-Lab">Source and method</a></span>
@@ -184,6 +203,8 @@
           <dt><kbd>E</kbd></dt><dd>Design envelope</dd>
           <dt><kbd>F</kbd></dt><dd>Fit drawing to sheet</dd>
           <dt><kbd>D</kbd></dt><dd>Show or hide deformed shape</dd>
+          <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>3D: iso, front, side, plan</dd>
+          <dt><kbd>←</kbd> <kbd>↑</kbd></dt><dd>3D: orbit the drawing</dd>
         </dl>
       </section>
       <section>
@@ -201,7 +222,7 @@
           <dt><kbd>?</kbd></dt><dd>This sheet</dd>
           <dt><kbd>T</kbd></dt><dd>Vellum or blueprint</dd>
           <dt>Wheel</dt><dd>Zoom about the cursor</dd>
-          <dt>Drag</dt><dd>Pan on empty paper</dd>
+          <dt>Drag</dt><dd>Pan on empty paper (orbit in 3D)</dd>
         </dl>
       </section>
     </div>

@@ -86,26 +86,25 @@ export function memberWeight(massPerMetre, L) {
 }
 
 /**
- * Global load vector for one case (kN), length 2 × joints.
+ * Global load vector for one case (kN), length dim × joints.
  * Self-weight lumps half of each member's weight onto each end joint.
  * @param {object} model
  * @param {{id:string, selfWeight?:boolean}} c
  * @param {{mass:number, L:number}[]} memberInfo per-member mass (kg/m) and length (m)
  */
 export function caseLoadVector(model, c, memberInfo) {
-  const F = new Array(model.nodes.length * 2).fill(0);
+  const dim = model.dim === 3 ? 3 : 2;
+  const F = new Array(model.nodes.length * dim).fill(0);
   model.nodes.forEach((n, i) => {
     const l = n.loads?.[c.id];
-    if (l) {
-      F[2 * i] += l[0] || 0;
-      F[2 * i + 1] += l[1] || 0;
-    }
+    if (l) for (let k = 0; k < dim; k++) F[dim * i + k] += l[k] || 0;
   });
   if (c.selfWeight) {
+    // Gravity acts in −y in plane and space trusses alike.
     model.members.forEach((m, i) => {
       const w = memberWeight(memberInfo[i].mass, memberInfo[i].L) / 2;
-      F[2 * m.a + 1] -= w;
-      F[2 * m.b + 1] -= w;
+      F[dim * m.a + 1] -= w;
+      F[dim * m.b + 1] -= w;
     });
   }
   return F;
@@ -113,13 +112,13 @@ export function caseLoadVector(model, c, memberInfo) {
 
 /** Sum of the applied joint loads of a case (kN), without self-weight. */
 export function caseTotal(model, id) {
-  return model.nodes.reduce(
-    (s, n) => {
-      const l = n.loads?.[id];
-      return l ? [s[0] + (l[0] || 0), s[1] + (l[1] || 0)] : s;
-    },
-    [0, 0]
-  );
+  const dim = model.dim === 3 ? 3 : 2;
+  const total = new Array(dim).fill(0);
+  for (const n of model.nodes) {
+    const l = n.loads?.[id];
+    if (l) for (let k = 0; k < dim; k++) total[k] += l[k] || 0;
+  }
+  return total;
 }
 
 /** Next free id for a new case of a kind: "L", then "L2", "L3"… (wind starts at W1). */
@@ -136,9 +135,10 @@ export function nextCaseId(cases, kind) {
  * empty dead case without self-weight, so its numbers do not change.
  */
 export function normaliseModel(model) {
+  const space = model.dim === 3;
   const nodes = model.nodes.map((n) => {
-    const out = { x: n.x, y: n.y, support: n.support ?? "none", loads: {} };
-    if (n.loads) for (const [k, v] of Object.entries(n.loads)) out.loads[k] = [v[0] || 0, v[1] || 0];
+    const out = { x: n.x, y: n.y, ...(space ? { z: n.z ?? 0 } : {}), support: n.support ?? "none", loads: {} };
+    if (n.loads) for (const [k, v] of Object.entries(n.loads)) out.loads[k] = space ? [v[0] || 0, v[1] || 0, v[2] || 0] : [v[0] || 0, v[1] || 0];
     return out;
   });
   let cases = model.cases?.map((c) => ({ id: c.id, kind: c.kind, name: c.name ?? KINDS[c.kind].name, ...(c.kind === "D" ? { selfWeight: !!c.selfWeight } : {}) }));
@@ -153,8 +153,14 @@ export function normaliseModel(model) {
   }
   // Drop loads that point at cases that no longer exist.
   const ids = new Set(cases.map((c) => c.id));
-  for (const n of nodes) for (const k of Object.keys(n.loads)) if (!ids.has(k) || (!n.loads[k][0] && !n.loads[k][1])) delete n.loads[k];
+  for (const n of nodes) for (const k of Object.keys(n.loads)) if (!ids.has(k) || n.loads[k].every((v) => !v)) delete n.loads[k];
   const out = { nodes, members: model.members.map((m) => ({ ...m })), cases };
+  if (space) out.dim = 3;
+  if (Array.isArray(model.groups) && model.groups.length) {
+    out.groups = model.groups.map((g) => ({ ...g }));
+    const gids = new Set(out.groups.map((g) => g.id));
+    for (const m of out.members) if (m.group !== undefined && !gids.has(m.group)) delete m.group;
+  }
   if (typeof model.title === "string" && model.title.trim()) out.title = model.title.slice(0, 60);
   return out;
 }

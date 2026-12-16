@@ -1,5 +1,9 @@
 /**
- * 2D pin-jointed truss solver using the direct stiffness method.
+ * Pin-jointed truss solver (plane or space) using the direct stiffness method.
+ *
+ * A plane truss has joints {x, y}; a space truss (model.dim === 3) has
+ * joints {x, y, z} with y vertical, so gravity and self-weight act in −y in
+ * both and the plan of a space truss is the x–z plane.
  *
  * Units are consistent SI-ish engineering units:
  *   coordinates  m
@@ -26,35 +30,50 @@ const PIVOT_TOL = 1e-9;
 
 /** Support types the solver understands, in the editor's click order. Anything else is a typo, not "free". */
 export const SUPPORT_TYPES = ["none", "pin", "rollerY", "rollerX"];
+/**
+ * Space-truss supports add a roller against z and two guided bearings that
+ * slide along one horizontal axis and hold the other two directions.
+ */
+export const SUPPORT_TYPES_3D = ["none", "pin", "rollerY", "guideX", "guideZ", "rollerX", "rollerZ"];
 
-/** Number of restrained degrees of freedom contributed by a support type. */
-export function supportDofs(support) {
-  switch (support) {
-    case "pin":
-      return [true, true];
-    case "rollerY": // roller on horizontal surface: restrains vertical motion
-      return [false, true];
-    case "rollerX": // roller on vertical surface: restrains horizontal motion
-      return [true, false];
-    default:
-      return [false, false];
-  }
+const RESTRAINTS = {
+  //          x      y      z
+  none: [false, false, false],
+  pin: [true, true, true],
+  rollerY: [false, true, false], // bears on a horizontal surface: vertical reaction only
+  rollerX: [true, false, false], // bears on a wall facing x
+  rollerZ: [false, false, true], // bears on a wall facing z
+  guideX: [false, true, true], // slides along x, held in y and z
+  guideZ: [true, true, false], // slides along z, held in x and y
+};
+
+/** Spatial dimension of a model: 3 for a space truss, otherwise 2. */
+export const dimOf = (model) => (model?.dim === 3 ? 3 : 2);
+
+/** Support types valid for a model's dimension. */
+export const supportTypes = (dim) => (dim === 3 ? SUPPORT_TYPES_3D : SUPPORT_TYPES);
+
+/** Restrained degrees of freedom of a support type, one flag per axis (x, y[, z]). */
+export function supportDofs(support, dim = 2) {
+  return (RESTRAINTS[support] ?? RESTRAINTS.none).slice(0, dim);
 }
 
 /**
- * Classify a truss by Maxwell's counting rule m + r vs 2j.
+ * Classify a truss by Maxwell's counting rule m + r vs 2j (3j in space).
  * This is necessary but not sufficient for stability; the solver also
  * detects mechanisms from a singular stiffness matrix.
  */
 export function determinacy(model) {
+  const dim = dimOf(model);
   const j = model.nodes.length;
   const m = model.members.length;
   const r = model.nodes.reduce(
-    (sum, n) => sum + supportDofs(n.support).filter(Boolean).length,
+    (sum, n) => sum + supportDofs(n.support, dim).filter(Boolean).length,
     0
   );
-  const degree = m + r - 2 * j;
+  const degree = m + r - dim * j;
   return {
+    dim,
     joints: j,
     members: m,
     reactions: r,
@@ -140,13 +159,16 @@ export function luSolve({ LU, perm }, b) {
   return y;
 }
 
-function memberGeometry(nodes, m) {
+const AXES = ["x", "y", "z"];
+
+/** Length and direction cosines of a member; z is ignored in a plane truss. */
+export function memberGeometry(nodes, m, dim = 2) {
   const a = nodes[m.a];
   const b = nodes[m.b];
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const L = Math.hypot(dx, dy);
-  return { L, c: dx / L, s: dy / L };
+  const d = AXES.slice(0, dim).map((k) => (b[k] ?? 0) - (a[k] ?? 0));
+  const L = Math.hypot(...d);
+  const cos = d.map((v) => v / L);
+  return { L, cos, c: cos[0], s: cos[1] };
 }
 
 /** The section a member uses: a library section if it names one, otherwise material + area. */
@@ -158,12 +180,14 @@ export function memberSection(m) {
 /** Check a model's geometry and properties. Returns a reason string, or null when it is usable. */
 function validate(model, { legacyLoads }) {
   const { nodes, members } = model;
+  const dim = dimOf(model);
+  const types = supportTypes(dim);
   if (nodes.length < 2 || members.length < 1) return "Add at least two joints and one member.";
   for (const [i, n] of nodes.entries()) {
-    const field = ["x", "y"].find((k) => !Number.isFinite(n[k]));
+    const field = AXES.slice(0, dim).find((k) => !Number.isFinite(n[k]));
     if (field) return `Joint ${i + 1} needs a finite ${field} coordinate (got ${n[field]}).`;
-    if (n.support !== undefined && !SUPPORT_TYPES.includes(n.support)) {
-      return `Joint ${i + 1} has unknown support "${n.support}" (use ${SUPPORT_TYPES.join(", ")}).`;
+    if (n.support !== undefined && !types.includes(n.support)) {
+      return `Joint ${i + 1} has unknown support "${n.support}" (use ${types.join(", ")}).`;
     }
     if (legacyLoads) {
       const load = ["fx", "fy"].find((k) => n[k] !== undefined && !Number.isFinite(n[k]));
@@ -176,7 +200,7 @@ function validate(model, { legacyLoads }) {
   for (const [i, m] of members.entries()) {
     const bad = [m.a, m.b].find((n) => !Number.isInteger(n) || n < 0 || n >= nodes.length);
     if (bad !== undefined) return `Member ${i + 1} connects to joint ${bad + 1}, which does not exist.`;
-    if (memberGeometry(nodes, m).L === 0) return `Member ${i + 1} has zero length.`;
+    if (memberGeometry(nodes, m, dim).L === 0) return `Member ${i + 1} has zero length.`;
     if (m.section !== undefined && m.section !== null && !Object.hasOwn(SECTIONS, m.section)) {
       return `Member ${i + 1} uses unknown section "${m.section}".`;
     }
@@ -196,19 +220,22 @@ function validate(model, { legacyLoads }) {
  */
 function assemble(model) {
   const { nodes, members } = model;
-  const nDof = nodes.length * 2;
+  const dim = dimOf(model);
+  const nDof = nodes.length * dim;
   const K = Array.from({ length: nDof }, () => new Array(nDof).fill(0));
   const props = members.map((m) => {
     const sec = memberSection(m);
     const E = sec.E ?? 200_000; // MPa
-    const { L, c, s } = memberGeometry(nodes, m);
+    const { L, cos, c, s } = memberGeometry(nodes, m, dim);
     const k = (E * 1e3 * sec.A * 1e-6) / L; // kN/m   (MPa = 1e3 kN/m²; mm² = 1e-6 m²)
-    const dofs = [2 * m.a, 2 * m.a + 1, 2 * m.b, 2 * m.b + 1];
-    const t = [-c, -s, c, s];
-    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) K[dofs[i]][dofs[j]] += k * t[i] * t[j];
-    return { sec, E, L, c, s, k, dofs, t, mass: sec.mass };
+    // Element stiffness k t tᵀ with t = [−cos, +cos] over the 2·dim end freedoms.
+    const dofs = [...cos.map((_, d) => dim * m.a + d), ...cos.map((_, d) => dim * m.b + d)];
+    const t = [...cos.map((v) => -v), ...cos];
+    const n2 = 2 * dim;
+    for (let i = 0; i < n2; i++) for (let j = 0; j < n2; j++) K[dofs[i]][dofs[j]] += k * t[i] * t[j];
+    return { sec, E, L, c, s, cos, k, dofs, t, mass: sec.mass };
   });
-  const restrained = nodes.flatMap((n) => supportDofs(n.support));
+  const restrained = nodes.flatMap((n) => supportDofs(n.support, dim));
   const free = [];
   for (let i = 0; i < nDof; i++) if (!restrained[i]) free.push(i);
   let factor = null;
@@ -218,37 +245,54 @@ function assemble(model) {
       const dof = free[factor.dof];
       return {
         ok: false,
-        reason: `Mechanism: joint ${Math.floor(dof / 2) + 1} can move freely in ${dof % 2 ? "y" : "x"}. Add a member or support.`,
-        unstableNode: Math.floor(dof / 2),
+        reason: `Mechanism: joint ${Math.floor(dof / dim) + 1} can move freely in ${AXES[dof % dim]}. Add a member or support.`,
+        unstableNode: Math.floor(dof / dim),
       };
     }
   }
-  return { ok: true, K, props, free, factor, nDof };
+  return { ok: true, K, props, free, factor, nDof, dim };
 }
 
 /** Displacements, member forces and reactions for one load vector. */
 function solveVector(model, asm, F) {
-  const { K, props, free, factor, nDof } = asm;
+  const { K, props, free, factor, nDof, dim } = asm;
   const d = new Array(nDof).fill(0);
   if (free.length) luSolve(factor, free.map((i) => F[i])).forEach((v, i) => (d[free[i]] = v));
   const forces = props.map((p) => p.k * p.t.reduce((sum, ti, j) => sum + ti * d[p.dofs[j]], 0));
   const reactions = [];
   model.nodes.forEach((n, i) => {
-    const [rx, ry] = supportDofs(n.support);
-    if (!rx && !ry) return;
-    const r = [2 * i, 2 * i + 1].map((dof, k) => {
-      if (!(k === 0 ? rx : ry)) return 0;
+    const held = supportDofs(n.support, dim);
+    if (!held.some(Boolean)) return;
+    const r = held.map((on, k) => {
+      if (!on) return 0;
+      const dof = dim * i + k;
       let s = -F[dof];
       for (let j = 0; j < nDof; j++) s += K[dof][j] * d[j];
       return s;
     });
-    reactions.push({ node: i, rx: r[0], ry: r[1] });
+    reactions.push(reactionOf(i, r, dim));
   });
-  const displacements = model.nodes.map((_, i) => ({ dx: d[2 * i], dy: d[2 * i + 1] }));
+  const displacements = toDisplacements(d, model.nodes.length, dim);
   return { d, forces, reactions, displacements, maxDisplacement: maxDisp(displacements) };
 }
 
-const maxDisp = (ds) => ds.reduce((m, u) => Math.max(m, Math.hypot(u.dx, u.dy)), 0);
+function reactionOf(node, r, dim) {
+  const out = { node, rx: r[0], ry: r[1] };
+  if (dim === 3) out.rz = r[2];
+  return out;
+}
+
+function toDisplacements(d, n, dim) {
+  return Array.from({ length: n }, (_, i) => {
+    const u = { dx: d[dim * i], dy: d[dim * i + 1] };
+    if (dim === 3) u.dz = d[dim * i + 2];
+    return u;
+  });
+}
+
+/** Length of a joint displacement, plane or space. */
+export const dispLength = (u) => Math.hypot(u.dx, u.dy, u.dz ?? 0);
+const maxDisp = (ds) => ds.reduce((m, u) => Math.max(m, dispLength(u)), 0);
 const stateOf = (f) => (Math.abs(f) < 1e-9 ? "zero" : f > 0 ? "tension" : "compression");
 
 /**
@@ -267,7 +311,7 @@ export function solve(model) {
   if (reason) return { ok: false, reason, determinacy: det };
   const asm = assemble(model);
   if (!asm.ok) return { ...asm, determinacy: det };
-  const F = model.nodes.flatMap((n) => [n.fx ?? 0, n.fy ?? 0]);
+  const F = model.nodes.flatMap((n) => [n.fx ?? 0, n.fy ?? 0, n.fz ?? 0].slice(0, asm.dim));
   const res = solveVector(model, asm, F);
 
   const memberResults = asm.props.map((p, i) => {
@@ -304,10 +348,11 @@ export function solve(model) {
 
 /** Linear combination of case results with the given factors. */
 function combine(caseResults, factors, model) {
-  const nDof = model.nodes.length * 2;
+  const dim = dimOf(model);
+  const nDof = model.nodes.length * dim;
   const d = new Array(nDof).fill(0);
   const forces = new Array(model.members.length).fill(0);
-  const reactions = caseResults[Object.keys(caseResults)[0]].reactions.map((r) => ({ node: r.node, rx: 0, ry: 0 }));
+  const reactions = caseResults[Object.keys(caseResults)[0]].reactions.map((r) => reactionOf(r.node, [0, 0, 0], dim));
   for (const [id, f] of Object.entries(factors)) {
     const cr = caseResults[id];
     if (!cr || !f) continue;
@@ -316,9 +361,10 @@ function combine(caseResults, factors, model) {
     cr.reactions.forEach((r, i) => {
       reactions[i].rx += f * r.rx;
       reactions[i].ry += f * r.ry;
+      if (dim === 3) reactions[i].rz += f * r.rz;
     });
   }
-  const displacements = model.nodes.map((_, i) => ({ dx: d[2 * i], dy: d[2 * i + 1] }));
+  const displacements = toDisplacements(d, model.nodes.length, dim);
   return { d, forces, reactions, displacements, maxDisplacement: maxDisp(displacements) };
 }
 
@@ -375,7 +421,7 @@ export function analyse(model) {
   let defl = { value: 0, combo: null, node: null };
   for (const cb of sls) {
     cb.displacements.forEach((u, n) => {
-      const v = Math.hypot(u.dx, u.dy);
+      const v = dispLength(u);
       if (v > defl.value) defl = { value: v, combo: cb.id, node: n };
     });
   }

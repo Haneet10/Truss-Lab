@@ -11,12 +11,14 @@ member sizing, space trusses and frames, with a drawing-office identity.
 - [x] **Day 2 — Steel sections and CSA S16 checks.** Section library (square HSS, round HSS, round bar) computed from nominal geometry; CSA S16-19 gross-section tension, compression with the n = 1.34 column curve, slenderness limits and a Class 3 check on every library section; utilisation column with bars; a hand-calc sheet in the member inspector that shows λ, Cr, Tr and the governing combination. Presets redesigned as realistic problems (footbridges, a Waterloo roof with snow and wind uplift, a hoist bracket).
 - [x] **Day 3 — Drawing-office identity and flow.** Give Truss Lab its own look (drafting sheet with title block and revision strip, drafting-ink palette, light vellum and dark blueprint themes); first-visit flow that opens on a solved bridge with a short guided tour; phone layout with a bottom sheet for the inspector; undo/redo; keyboard map overlay.
 - [x] **Day 4a — Member sizing optimiser.** Groups of members sharing a section; lightest library section per group (same shape family, Class 3) that passes every ULS combination and slenderness, iterating for self-weight and indeterminate trusses, then an upward-only settle; deflection limit (span/360 under specified live or snow) by best stiffness per kilogram; before/after mass, a convergence chart and per-group changes, recorded as one revision; tests against hand-sized members, local minimality of every preset and a deflection-governed shallow truss.
-- [ ] **Day 4b — Sizing groups by role.** Auto-detect top chord, bottom chord, verticals and diagonals as groups; let the user regroup members and pick each group's shape family; lock a group; sizing summary in the JSON export.
-- [ ] **Day 5 — 3D space trusses.** 3-DOF-per-joint solver with the same cases, combinations and checks; zero-dependency orbit view (projected SVG) with depth cues; presets: transmission tower, space-frame roof, tripod; tests against closed-form tripod and tetrahedron results.
+- [x] **Day 4b — Sizing groups by role.** Auto-detect top chord, bottom chord, verticals and diagonals as groups; let the user regroup members and pick each group's shape family; lock a group; sizing summary in the JSON export.
+- [x] **Day 5 — 3D space trusses.** 3-DOF-per-joint solver with the same cases, combinations and checks; zero-dependency orbit view (projected SVG) with depth cues; presets: transmission tower, space-frame roof, tripod; tests against closed-form tripod and tetrahedron results.
 - [ ] **Day 6 — 2D frames.** Beam-column elements with moment releases, member distributed loads, bending moment and shear diagrams, S16 combined axial and bending interaction (13.8); tests against portal-frame and propped-cantilever closed forms.
 - [ ] **Day 7 — Validation and polish.** docs/validation.md against textbook examples, printable calculation report per member, README screenshots and usage guide, performance budget and accessibility pass, release notes for 2.0.
 
 ### Backlog
+
+- Drawing new joints directly in the 3D view (today a space truss grows from the inspector's "Add joint" and coordinate fields).
 
 - Net-section fracture and connection checks (needs bolt and weld details).
 - Aluminium members to CSA S157 instead of the generic column curve.

@@ -7,9 +7,15 @@ import { SECTIONS } from "./sections.js";
  * drafter fills in a revision block: what changed, not how.
  */
 
-const SUPPORT_WORD = { none: "free", pin: "pin", rollerY: "roller (vertical)", rollerX: "roller (horizontal)" };
+const SUPPORT_WORD = {
+  none: "free", pin: "pin", rollerY: "roller (vertical)", rollerX: "roller (horizontal)",
+  rollerZ: "roller (z)", guideX: "guide along x", guideZ: "guide along z",
+};
+const FAMILY_WORD = { square: "square HSS", round: "round HSS", bar: "round bar" };
 const f1 = (v) => (Math.abs(v) < 0.05 ? 0 : v).toFixed(1);
-const sameLoad = (p, q) => (p?.[0] ?? 0) === (q?.[0] ?? 0) && (p?.[1] ?? 0) === (q?.[1] ?? 0);
+const sameLoad = (p, q) => [0, 1, 2].every((k) => (p?.[k] ?? 0) === (q?.[k] ?? 0));
+const at = (n) => `(${f1(n.x)}, ${f1(n.y)}${n.z !== undefined ? `, ${f1(n.z)}` : ""})`;
+const moved = (p, n) => p.x !== n.x || p.y !== n.y || (p.z ?? 0) !== (n.z ?? 0);
 const memberKey = (m) => (m.a < m.b ? `${m.a}-${m.b}` : `${m.b}-${m.a}`);
 const sectionName = (m) => (m.section ? SECTIONS[m.section]?.label ?? m.section : `${m.material ?? "steel"} ${Math.round(m.area ?? 0)} mm²`);
 const sectionKey = (m) => (m.section ? m.section : `${m.material}:${m.area}`);
@@ -35,17 +41,27 @@ export function describeChange(prev, next) {
     if (!!p.selfWeight !== !!c.selfWeight) return `Self-weight ${c.selfWeight ? "on" : "off"} in case ${c.id}`;
   }
 
+  const pg = prev.groups ?? [], ng = next.groups ?? [];
+  if (!pg.length && ng.length) return `Grouped members by role (${ng.map((g) => g.id).join(", ")})`;
+  if (pg.length && !ng.length) return "Grouped members by shared section";
+  for (const g of ng) {
+    const p = pg.find((x) => x.id === g.id);
+    if (!p) continue;
+    if (!!p.locked !== !!g.locked) return `${g.locked ? "Locked" : "Unlocked"} ${g.name.toLowerCase()}`;
+    if (p.family !== g.family) return `${g.name} → ${FAMILY_WORD[g.family] ?? g.family}`;
+  }
+
   const dn = next.nodes.length - prev.nodes.length;
   if (dn > 0) {
     const i = next.nodes.length;
     const n = next.nodes[i - 1];
     const extraMembers = next.members.length - prev.members.length;
     if (dn === 1 && extraMembers === 1) return `Added joint ${i} and member ${next.members.length}`;
-    return dn === 1 ? `Added joint ${i} at (${f1(n.x)}, ${f1(n.y)}) m` : `Added ${plural(dn, "joint")}`;
+    return dn === 1 ? `Added joint ${i} at ${at(n)} m` : `Added ${plural(dn, "joint")}`;
   }
   if (dn < 0) {
     // Find the first joint that is no longer where it was.
-    let gone = prev.nodes.findIndex((n, i) => !next.nodes[i] || n.x !== next.nodes[i].x || n.y !== next.nodes[i].y);
+    let gone = prev.nodes.findIndex((n, i) => !next.nodes[i] || moved(n, next.nodes[i]));
     if (gone < 0) gone = prev.nodes.length - 1;
     const lostMembers = prev.members.length - next.members.length;
     return dn === -1
@@ -67,26 +83,23 @@ export function describeChange(prev, next) {
     return dm > 0 ? `Added ${plural(dm, "member")}` : `Deleted ${plural(-dm, "member")}`;
   }
 
-  const moved = [];
+  const shifted = [];
   const supports = [];
   const loads = [];
   next.nodes.forEach((n, i) => {
     const p = prev.nodes[i];
-    if (p.x !== n.x || p.y !== n.y) moved.push(i);
+    if (moved(p, n)) shifted.push(i);
     if (p.support !== n.support) supports.push(i);
     for (const c of next.cases) if (!sameLoad(p.loads?.[c.id], n.loads?.[c.id])) loads.push([i, c.id]);
   });
-  if (moved.length === 1) {
-    const n = next.nodes[moved[0]];
-    return `Moved joint ${moved[0] + 1} to (${f1(n.x)}, ${f1(n.y)}) m`;
-  }
-  if (moved.length > 1) return `Moved ${plural(moved.length, "joint")}`;
+  if (shifted.length === 1) return `Moved joint ${shifted[0] + 1} to ${at(next.nodes[shifted[0]])} m`;
+  if (shifted.length > 1) return `Moved ${plural(shifted.length, "joint")}`;
   if (supports.length === 1) return `Joint ${supports[0] + 1}: ${SUPPORT_WORD[next.nodes[supports[0]].support] ?? "support"} support`;
   if (supports.length > 1) return `Changed ${plural(supports.length, "support")}`;
   if (loads.length === 1) {
     const [i, id] = loads[0];
     const l = next.nodes[i].loads?.[id] ?? [0, 0];
-    return `Load at joint ${i + 1}, case ${id}: ${f1(l[0])}, ${f1(l[1])} kN`;
+    return `Load at joint ${i + 1}, case ${id}: ${l.map(f1).join(", ")} kN`;
   }
   if (loads.length > 1) return `Changed ${plural(loads.length, "load")}`;
 
@@ -94,6 +107,11 @@ export function describeChange(prev, next) {
   next.members.forEach((m, i) => {
     if (sectionKey(m) !== sectionKey(prev.members[i])) resized.push(i);
   });
+  const regrouped = next.members.findIndex((m, i) => (m.group ?? "") !== (prev.members[i].group ?? ""));
+  if (!resized.length && regrouped >= 0) {
+    const g = ng.find((x) => x.id === next.members[regrouped].group);
+    return `Member ${regrouped + 1} → ${g ? g.name.toLowerCase() : "its section group"}`;
+  }
   if (resized.length === 1) return `Member ${resized[0] + 1} → ${sectionName(next.members[resized[0]])}`;
   if (resized.length > 1) {
     const names = new Set(resized.map((i) => sectionName(next.members[i])));

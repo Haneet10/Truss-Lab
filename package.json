@@ -1,7 +1,7 @@
 {
   "name": "truss-lab",
-  "version": "1.2.0",
-  "description": "Interactive 2D steel truss designer: load cases, NBCC combinations and CSA S16 checks, in the browser",
+  "version": "1.3.0",
+  "description": "Interactive plane and space steel truss designer: load cases, NBCC combinations and CSA S16 checks, in the browser",
   "type": "module",
   "private": true,
   "scripts": {

@@ -1,19 +1,32 @@
-import { analyse, MATERIALS, SUPPORT_TYPES, memberSection } from "./solver.js";
+import { analyse, MATERIALS, memberSection, supportTypes, dimOf, dispLength } from "./solver.js";
 import { SECTIONS, SECTION_GROUPS, checkMember, SLENDERNESS_LIMIT, PHI } from "./sections.js";
 import { KINDS, nextCaseId, caseTotal } from "./loads.js";
 import { PRESETS, buildPreset } from "./presets.js";
 import { decodeModel, encodeModel, isLegacyLink } from "./link.js";
 import { History, revisionLetter } from "./history.js";
 import { describeChange } from "./revisions.js";
-import { sizeMembers, liveDeflection } from "./optimise.js";
+import { sizeMembers, liveDeflection, sizingGroups, groupSummary, spanOf as designSpan } from "./optimise.js";
+import { groupByRole, ungroup } from "./roles.js";
 import { startTour, refreshTour, tourActive } from "./tour.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SNAP = 0.5; // m
 const MORPH_MS = 320;
 const MAX_CASES = 8;
-const SUPPORT_CYCLE = SUPPORT_TYPES; // click order: free → pin → roller (vertical) → roller (horizontal)
-const SUPPORT_LABEL = { none: "Free", pin: "Pin", rollerY: "Roller (vertical reaction)", rollerX: "Roller (horizontal reaction)" };
+const SUPPORT_LABEL = {
+  none: "Free", pin: "Pin", rollerY: "Roller (vertical reaction)", rollerX: "Roller (x reaction)",
+  rollerZ: "Roller (z reaction)", guideX: "Guide sliding along x", guideZ: "Guide sliding along z",
+};
+const SUPPORT_LABEL_2D = { ...SUPPORT_LABEL, rollerX: "Roller (horizontal reaction)" };
+const supportCycle = () => supportTypes(dimOf(state.model)); // click order: free → pin → rollers (and guides in 3D)
+const FAMILY_LABEL = { square: "Square HSS", round: "Round HSS", bar: "Round bar" };
+const HINTS_3D = {
+  select: "Drag to orbit · Shift-drag to pan · scroll to zoom · 1–4 views · [ ] step through results",
+  node: "In a space truss, add joints from the inspector: select a joint, then Add joint",
+  member: "Click two joints to connect them · Esc to stop",
+  support: "Click a joint to cycle: free → pin → roller → guides along x and z",
+  load: "Click a joint to add 10 kN downward to the active load case",
+};
 const HINTS = {
   select: "Drag joints to move · drag empty space to pan · scroll to zoom · [ ] step through results",
   node: "Click to place a joint (snaps to 0.5 m)",
@@ -40,6 +53,9 @@ const state = {
   hover: null, // world point
   drag: null,
   cam: { scale: 60, ox: 0, oy: 0 },
+  orbit: { yaw: -0.62, pitch: 0.5, cx: 0, cy: 0, cz: 0 }, // space trusses: orientation about the model centre
+  orbitTween: null,
+  highlight: null, // Set of member indices to underline (sizing group hover)
   showDeformed: true,
   frame: null, // what the drawing shows now
   tween: null, // { from, to, start }
@@ -68,6 +84,43 @@ const h = (tag, props = {}, ...kids) => {
 };
 const toScreen = (x, y) => [state.cam.ox + x * state.cam.scale, state.cam.oy - y * state.cam.scale];
 const toWorld = (px, py) => [(px - state.cam.ox) / state.cam.scale, (state.cam.oy - py) / state.cam.scale];
+const is3D = () => state.model?.dim === 3;
+
+/*
+ * Space trusses are drawn as an orthographic projection: yaw about the
+ * vertical y axis, then pitch (elevation) about the screen's horizontal axis.
+ * rotate() returns [right, up, toward the viewer] in metres about the model
+ * centre; project() turns that into sheet pixels plus a depth for sorting.
+ */
+const ORIENTS = {
+  iso: { yaw: -0.62, pitch: 0.5, label: "Iso", key: "1" },
+  front: { yaw: 0, pitch: 0, label: "Front", key: "2" },
+  side: { yaw: -Math.PI / 2, pitch: 0, label: "Side", key: "3" },
+  plan: { yaw: 0, pitch: Math.PI / 2, label: "Plan", key: "4" },
+};
+function rotate(x, y, z, o = state.orbit) {
+  const dx = x - o.cx, dy = y - o.cy, dz = z - o.cz;
+  const cy = Math.cos(o.yaw), sy = Math.sin(o.yaw);
+  const cp = Math.cos(o.pitch), sp = Math.sin(o.pitch);
+  const x1 = dx * cy + dz * sy;
+  const z1 = -dx * sy + dz * cy;
+  return [x1, dy * cp - z1 * sp, z1 * cp + dy * sp];
+}
+/** Sheet position [px, py, depth] of a model point, plane or space. */
+function project(x, y, z = 0) {
+  if (!is3D()) return [...toScreen(x, y), 0];
+  const [r, u, d] = rotate(x, y, z);
+  return [state.cam.ox + r * state.cam.scale, state.cam.oy - u * state.cam.scale, d];
+}
+const projectNode = (n) => project(n.x, n.y, n.z ?? 0);
+const projectArr = (p) => project(p[0], p[1], p[2] ?? 0);
+/** Screen direction (unit, y down) of a model-space vector at a point. */
+function screenDir(n, v) {
+  const [x0, y0] = projectNode(n);
+  const [x1, y1] = project(n.x + v[0], n.y + v[1], (n.z ?? 0) + (v[2] ?? 0));
+  const L = Math.hypot(x1 - x0, y1 - y0);
+  return L < 1e-9 ? [0, 0] : [(x1 - x0) / L, (y1 - y0) / L];
+}
 const snap = (v) => Math.round(v / SNAP) * SNAP;
 const fmt = (v, d = 2) => (Number.isFinite(v) ? (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d) : "∞");
 const fmtUtil = (u) => (u > 9.99 ? ">9.99" : u.toFixed(2));
@@ -86,6 +139,18 @@ function nodeAt(x, y, tolPx = 10) {
   state.model.nodes.forEach((n, i) => {
     const d = Math.hypot(n.x - x, n.y - y);
     if (d < tol && d < bestD) [best, bestD] = [i, d];
+  });
+  return best;
+}
+
+/** Nearest joint to a sheet point, in pixels; used for space trusses where world picking is ambiguous. */
+function nodeAtScreen(px, py, tolPx = 12) {
+  let best = -1;
+  let bestD = tolPx;
+  state.model.nodes.forEach((n, i) => {
+    const [x, y] = projectNode(n);
+    const d = Math.hypot(x - px, y - py);
+    if (d < bestD) [best, bestD] = [i, d];
   });
   return best;
 }
@@ -130,15 +195,62 @@ function deleteSelection() {
 
 function addLoad(nodeIndex, fx, fy) {
   const n = state.model.nodes[nodeIndex];
-  const cur = n.loads[state.activeCase] ?? [0, 0];
-  n.loads[state.activeCase] = [cur[0] + fx, cur[1] + fy];
+  const cur = n.loads[state.activeCase] ?? (is3D() ? [0, 0, 0] : [0, 0]);
+  const next = cur.slice();
+  next[0] += fx;
+  next[1] += fy;
+  n.loads[state.activeCase] = next;
+}
+
+/** Space trusses: a new joint 1 m along x from the selected one, ready to type coordinates into. */
+function addJointNear(i) {
+  const n = state.model.nodes[i];
+  state.model.nodes.push({ x: n.x + 1, y: n.y, z: n.z ?? 0, support: "none", loads: {} });
+  state.selection = { type: "node", index: state.model.nodes.length - 1 };
+  inspectorKey = "";
+  update();
 }
 
 /* ---------- camera ---------- */
 
+/** Sheet margins that keep the drawing clear of the view bar, revision block, legend and title block. */
+function sheetPads(r) {
+  const small = Math.min(r.width, r.height) < 500;
+  return {
+    padX: small ? 34 : 120,
+    padTop: small ? 104 : 150,
+    padBottom: small ? 84 : r.width > 760 ? 160 : 190,
+  };
+}
+
+/** Camera that fits a space truss for an orientation, without applying it. */
+function fitCam3(orbit) {
+  const { nodes } = state.model;
+  const r = svg.getBoundingClientRect();
+  const pts = nodes.map((n) => rotate(n.x, n.y, n.z ?? 0, orbit));
+  const xs = pts.map((p) => p[0]), us = pts.map((p) => p[1]);
+  const [minX, maxX, minU, maxU] = [Math.min(...xs), Math.max(...xs), Math.min(...us), Math.max(...us)];
+  const pads = sheetPads(r);
+  const { padX, padBottom } = pads;
+  const padTop = pads.padTop + 40; // the view-direction strip sits under the result picker
+  const scale = Math.min((r.width - 2 * padX) / Math.max(maxX - minX, 2), (r.height - padTop - padBottom) / Math.max(maxU - minU, 2), 140);
+  return {
+    scale,
+    ox: r.width / 2 - ((minX + maxX) / 2) * scale,
+    oy: padTop + (r.height - padTop - padBottom) / 2 + ((minU + maxU) / 2) * scale,
+  };
+}
+
 function fitView() {
   const { nodes } = state.model;
   const r = svg.getBoundingClientRect();
+  if (is3D() && nodes.length) {
+    const ax = (k) => nodes.map((n) => n[k] ?? 0);
+    const mid = (v) => (Math.min(...v) + Math.max(...v)) / 2;
+    Object.assign(state.orbit, { cx: mid(ax("x")), cy: mid(ax("y")), cz: mid(ax("z")) });
+    state.cam = fitCam3(state.orbit);
+    return;
+  }
   if (!nodes.length) {
     state.cam = { scale: 60, ox: r.width * 0.15, oy: r.height * 0.7 };
     return;
@@ -148,10 +260,7 @@ function fitView() {
   const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   const w = Math.max(maxX - minX, 2);
   const hgt = Math.max(maxY - minY, 2);
-  const small = Math.min(r.width, r.height) < 500;
-  const padX = small ? 34 : 120;
-  const padTop = small ? 104 : 150; // clear the view bar and revision block
-  const padBottom = small ? 84 : r.width > 760 ? 160 : 190; // clear the legend and title block
+  const { padX, padTop, padBottom } = sheetPads(r);
   const scale = Math.min((r.width - 2 * padX) / w, (r.height - padTop - padBottom) / hgt, 140);
   state.cam = {
     scale,
@@ -160,20 +269,58 @@ function fitView() {
   };
 }
 
+/** Turn a space truss to a named orientation, easing yaw, pitch and the fit together. */
+function setOrient(key, { animate = true } = {}) {
+  if (!is3D()) return;
+  const o = ORIENTS[key];
+  const target = { ...state.orbit, yaw: o.yaw, pitch: o.pitch };
+  const cam = fitCam3(target);
+  // Take the short way round.
+  let yaw0 = state.orbit.yaw;
+  while (yaw0 - target.yaw > Math.PI) yaw0 -= 2 * Math.PI;
+  while (target.yaw - yaw0 > Math.PI) yaw0 += 2 * Math.PI;
+  const from = { yaw: yaw0, pitch: state.orbit.pitch, ...state.cam };
+  const to = { yaw: target.yaw, pitch: target.pitch, ...cam };
+  renderOrientPicker(key);
+  if (!animate || reducedMotion.matches) {
+    Object.assign(state.orbit, { yaw: to.yaw, pitch: to.pitch });
+    state.cam = cam;
+    render();
+    return;
+  }
+  const start = performance.now();
+  state.orbitTween = start;
+  const step = (now) => {
+    if (state.orbitTween !== start) return;
+    const t = easeOut(Math.min(1, (now - start) / 420));
+    state.orbit.yaw = lerp(from.yaw, to.yaw, t);
+    state.orbit.pitch = lerp(from.pitch, to.pitch, t);
+    state.cam = { scale: lerp(from.scale, to.scale, t), ox: lerp(from.ox, to.ox, t), oy: lerp(from.oy, to.oy, t) };
+    render();
+    if (t < 1) requestAnimationFrame(step);
+    else state.orbitTween = null;
+  };
+  requestAnimationFrame(step);
+}
+
+function renderOrientPicker(active = null) {
+  const box = $("orient");
+  box.hidden = !is3D();
+  for (const b of box.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.orient === active));
+}
+
 /* ---------- what to draw for a view ---------- */
 
 /** Applied joint loads (no self-weight) for a set of case factors. */
 function appliedLoads(factors) {
+  const dim = dimOf(state.model);
   return state.model.nodes.map((n) => {
-    let fx = 0, fy = 0;
+    const out = new Array(dim).fill(0);
     for (const [id, f] of Object.entries(factors)) {
       const l = n.loads[id];
-      if (l) {
-        fx += f * l[0];
-        fy += f * l[1];
-      }
+      if (l) for (let k = 0; k < dim; k++) out[k] += f * (l[k] ?? 0);
     }
-    return [fx, fy];
+    return out;
   });
 }
 
@@ -227,14 +374,17 @@ function computeFrame() {
     frame.reactions = res.reactions;
   }
   if (res && res.maxDisplacement > 1e-12) {
-    const xs = model.nodes.map((n) => n.x);
-    const ys = model.nodes.map((n) => n.y);
-    const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), 1);
+    const ext = (k) => {
+      const v = model.nodes.map((n) => n[k] ?? 0);
+      return Math.max(...v) - Math.min(...v);
+    };
+    const span = Math.max(ext("x"), ext("y"), ext("z"), 1);
     frame.deformScale = (0.06 * span) / res.maxDisplacement;
-    frame.deformed = model.nodes.map((n, i) => [
-      n.x + res.displacements[i].dx * frame.deformScale,
-      n.y + res.displacements[i].dy * frame.deformScale,
-    ]);
+    const s = frame.deformScale;
+    frame.deformed = model.nodes.map((n, i) => {
+      const u = res.displacements[i];
+      return is3D() ? [n.x + u.dx * s, n.y + u.dy * s, n.z + u.dz * s] : [n.x + u.dx * s, n.y + u.dy * s];
+    });
   }
   return frame;
 }
@@ -248,8 +398,8 @@ function blendFrames(from, to, t) {
   });
   let deformed = to.deformed;
   if (to.deformed) {
-    const base = from.deformed ?? state.model.nodes.map((n) => [n.x, n.y]);
-    if (base.length === to.deformed.length) deformed = to.deformed.map((p, i) => [lerp(base[i][0], p[0], t), lerp(base[i][1], p[1], t)]);
+    const base = from.deformed ?? state.model.nodes.map((n) => (is3D() ? [n.x, n.y, n.z] : [n.x, n.y]));
+    if (base.length === to.deformed.length) deformed = to.deformed.map((p, i) => p.map((v, k) => lerp(base[i][k], v, t)));
   }
   return { ...to, members, deformed };
 }
@@ -425,52 +575,110 @@ function memberStroke(m) {
   return `color-mix(in oklab, ${to} ${p}%, var(${COLOR_VAR[m.mix.from]}))`;
 }
 
+/** Ground grid of a space truss: 1 m squares (2 m on big models) under the lowest joint, fading with depth. */
+function drawGround(g) {
+  const { nodes } = state.model;
+  const v = (k) => nodes.map((n) => n[k] ?? 0);
+  const [x0, x1, z0, z1] = [Math.min(...v("x")), Math.max(...v("x")), Math.min(...v("z")), Math.max(...v("z"))];
+  const y = Math.min(...v("y"));
+  const step = Math.max(x1 - x0, z1 - z0) > 12 ? 2 : 1;
+  const ax = Math.floor(x0 / step - 1) * step, bx = Math.ceil(x1 / step + 1) * step;
+  const az = Math.floor(z0 / step - 1) * step, bz = Math.ceil(z1 / step + 1) * step;
+  const line = (p, q, cls) => {
+    const [x1s, y1s] = project(...p);
+    const [x2s, y2s] = project(...q);
+    el("line", { x1: x1s, y1: y1s, x2: x2s, y2: y2s, class: cls }, g);
+  };
+  for (let x = ax; x <= bx + 1e-9; x += step) line([x, y, az], [x, y, bz], Math.abs(x) < 1e-9 ? "axis" : "grid-major");
+  for (let z = az; z <= bz + 1e-9; z += step) line([ax, y, z], [bx, y, z], Math.abs(z) < 1e-9 ? "axis" : "grid-major");
+}
+
+/** Axis triad in the lower left of the sheet, so a rotated view keeps its bearings. */
+function drawTriad(g, hgt) {
+  const small = hgt < 640;
+  const ox = small ? 40 : 74, oy = hgt - (small ? 96 : 200);
+  const len = small ? 18 : 26;
+  const axes = [["x", [1, 0, 0]], ["y", [0, 1, 0]], ["z", [0, 0, 1]]].map(([k, v]) => {
+    const [r, u, d] = rotate(state.orbit.cx + v[0], state.orbit.cy + v[1], state.orbit.cz + v[2]);
+    return { k, r, u, d };
+  });
+  axes.sort((a, b) => a.d - b.d);
+  for (const a of axes) {
+    const ex = ox + a.r * len, ey = oy - a.u * len;
+    el("line", { x1: ox, y1: oy, x2: ex, y2: ey, class: "triad" }, g);
+    if (Math.hypot(a.r, a.u) > 0.25) {
+      const L = Math.hypot(a.r, a.u);
+      el("text", { x: ox + (a.r / L) * (len + 9), y: oy - (a.u / L) * (len + 9) + 3.5, "text-anchor": "middle", class: "triad-label" }, g).textContent = a.k;
+    }
+  }
+  el("circle", { cx: ox, cy: oy, r: 2, class: "triad-dot" }, g);
+}
+
+/** Small letters beside a space-truss support saying which axes it holds. */
+const SUPPORT_TAG = { rollerX: "x", rollerZ: "z", guideX: "↔x", guideZ: "↔z" };
+
 function render(frame = state.frame) {
   if (!state.model || !frame) return;
+  // A frame computed for another model (mid-undo across presets) is not drawable.
+  if (frame.members.length !== state.model.members.length || (frame.deformed && frame.deformed.length !== state.model.nodes.length)) return;
   const r = svg.getBoundingClientRect();
   svg.setAttribute("viewBox", `0 0 ${r.width} ${r.height}`);
   svg.replaceChildren();
   const { model } = state;
-  drawGrid(el("g", {}, svg), r.width, r.height);
+  const space = is3D();
+  svg.classList.toggle("space", space);
+  if (space && model.nodes.length) drawGround(el("g", { class: "ground", "aria-hidden": "true" }, svg));
+  else if (!space) drawGrid(el("g", {}, svg), r.width, r.height);
 
-  if (state.cam.scale >= 14) drawDimensions(el("g", { class: "dims", "aria-hidden": "true" }, svg));
+  if (!space && state.cam.scale >= 14) drawDimensions(el("g", { class: "dims", "aria-hidden": "true" }, svg));
+
+  const P = model.nodes.map(projectNode);
+  const depths = P.map((p) => p[2]);
+  const dMin = Math.min(...depths, 0), dMax = Math.max(...depths, 0);
+  // Depth cue: nearer members are darker and a touch heavier.
+  const near = (d) => (space && dMax - dMin > 1e-9 ? (d - dMin) / (dMax - dMin) : 1);
 
   // deformed shape
   if (state.showDeformed && frame.deformed) {
     const g = el("g", { class: "deformed-layer" }, svg);
+    const D = frame.deformed.map(projectArr);
     model.members.forEach((m) => {
-      const [x1, y1] = toScreen(...frame.deformed[m.a]);
-      const [x2, y2] = toScreen(...frame.deformed[m.b]);
-      el("line", { x1, y1, x2, y2, class: "deformed" }, g);
+      el("line", { x1: D[m.a][0], y1: D[m.a][1], x2: D[m.b][0], y2: D[m.b][1], class: "deformed" }, g);
     });
   }
   const ds = frame.deformScale;
   $("deformScale").textContent = ds >= 10 ? Math.round(ds).toLocaleString() : ds.toFixed(1);
   $("widthNote").textContent = frame.widthNote;
 
-  // members
+  // members, far to near
   const gm = el("g", {}, svg);
   const labels = el("g", {}, svg);
-  const showLabels = state.cam.scale >= 40 && model.members.length <= 60;
-  model.members.forEach((m, i) => {
-    const a = model.nodes[m.a], b = model.nodes[m.b];
-    const [x1, y1] = toScreen(a.x, a.y);
-    const [x2, y2] = toScreen(b.x, b.y);
+  const showLabels = state.cam.scale >= 40 && model.members.length <= (space ? 30 : 60);
+  const order = model.members.map((_, i) => i);
+  if (space) order.sort((i, j) => P[model.members[i].a][2] + P[model.members[i].b][2] - P[model.members[j].a][2] - P[model.members[j].b][2]);
+  const hl = state.highlight;
+  for (const i of order) {
+    const m = model.members[i];
+    const [x1, y1] = P[m.a];
+    const [x2, y2] = P[m.b];
     const fm = frame.members[i] ?? { w: 2, cls: "n" };
     const sel = state.selection?.type === "member" && state.selection.index === i;
-    if (fm.over) el("line", { x1, y1, x2, y2, class: "member-over", "stroke-width": fm.w + 7 }, gm);
-    el("line", { x1, y1, x2, y2, class: `member${sel ? " sel" : ""}`, style: `stroke:${memberStroke(fm)}`, "stroke-width": fm.w }, gm);
+    const k = near((P[m.a][2] + P[m.b][2]) / 2);
+    const w = space ? fm.w * (0.7 + 0.3 * k) : fm.w;
+    const style = `stroke:${memberStroke(fm)}${space ? `;opacity:${(0.38 + 0.62 * k).toFixed(3)}` : ""}`;
+    if (hl?.has(i)) el("line", { x1, y1, x2, y2, class: "member-hl", "stroke-width": w + 9 }, gm);
+    if (fm.over) el("line", { x1, y1, x2, y2, class: "member-over", "stroke-width": w + 7 }, gm);
+    el("line", { x1, y1, x2, y2, class: `member${sel ? " sel" : ""}`, style, "stroke-width": w }, gm);
     el("line", { x1, y1, x2, y2, class: "member-hit", "data-member": i }, gm);
     if (fm.label && showLabels && Math.hypot(x2 - x1, y2 - y1) > 46) {
       el("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 5, "text-anchor": "middle", class: `force-label${fm.over ? " over" : ""}` }, labels).textContent = fm.label;
     }
-  });
+  }
 
   // ghost member while drawing
   if (state.tool === "member" && state.pending !== null && state.hover) {
-    const a = model.nodes[state.pending];
-    const [x1, y1] = toScreen(a.x, a.y);
-    const [x2, y2] = toScreen(snap(state.hover[0]), snap(state.hover[1]));
+    const [x1, y1] = P[state.pending];
+    const [x2, y2] = space ? state.hoverPx ?? [x1, y1] : toScreen(snap(state.hover[0]), snap(state.hover[1]));
     el("line", { x1, y1, x2, y2, class: "ghost" }, svg);
   }
 
@@ -479,27 +687,48 @@ function render(frame = state.frame) {
   const gl = el("g", { class: state.view.type === "env" ? "loads-faint" : "" }, svg);
   const gn = el("g", {}, svg);
   const unstable = state.analysis && !state.analysis.ok ? state.analysis.unstableNode : -1;
+  const nodeLabels = !space || model.nodes.length <= 12;
   model.nodes.forEach((n, i) => {
-    const [px, py] = toScreen(n.x, n.y);
-    drawSupport(gs, px, py, n.support);
-    const [fx, fy] = frame.loads?.[i] ?? [0, 0];
-    const mag = Math.hypot(fx, fy);
+    const [px, py, d] = P[i];
+    if (space) {
+      if (n.support !== "none") {
+        drawSupport(gs, px, py, n.support === "pin" ? "pin" : n.support === "rollerX" || n.support === "rollerZ" ? "rollerX" : "rollerY");
+        const tag = SUPPORT_TAG[n.support];
+        if (tag) el("text", { x: px + 16, y: py + 22, class: "support-tag" }, gs).textContent = tag;
+      }
+    } else drawSupport(gs, px, py, n.support);
+    const f = frame.loads?.[i] ?? [0, 0, 0];
+    const mag = Math.hypot(...f);
     if (mag > 1e-9) {
-      const L = 46;
-      const ux = fx / mag, uy = -fy / mag; // screen direction
+      const L = space ? 38 : 46;
+      const [ux, uy] = space ? screenDir(n, f) : [f[0] / mag, -f[1] / mag]; // screen direction
       // Tail at the joint, pointing along the load, so arrows hang clear of the truss.
       arrow(gl, px + ux * 8, py + uy * 8, px + ux * (L + 8), py + uy * (L + 8), "load");
-      const t = el("text", { x: px + ux * (L + 14), y: py + uy * (L + 14) + (uy > 0.3 ? 8 : 4), "text-anchor": ux > 0.3 ? "start" : ux < -0.3 ? "end" : "middle", class: "load-label" }, gl);
-      t.textContent = state.cam.scale < 30 ? fmt(mag, 1) : `${fmt(mag, 1)} kN`;
+      if (!space || model.nodes.length <= 24 || state.view.type !== "env") {
+        const t = el("text", { x: px + ux * (L + 14), y: py + uy * (L + 14) + (uy > 0.3 ? 8 : 4), "text-anchor": ux > 0.3 ? "start" : ux < -0.3 ? "end" : "middle", class: "load-label" }, gl);
+        t.textContent = state.cam.scale < 30 ? fmt(mag, 1) : `${fmt(mag, 1)} kN`;
+      }
     }
     const sel = (state.selection?.type === "node" && state.selection.index === i) || state.pending === i;
-    el("circle", { cx: px, cy: py, r: sel ? 6 : 5, class: `node${sel ? " sel" : ""}${unstable === i ? " unstable" : ""}`, "data-node": i }, gn);
-    el("text", { x: px + 8, y: py - 7, class: "node-label" }, gn).textContent = i + 1;
+    const k = near(d);
+    el("circle", { cx: px, cy: py, r: sel ? 6 : space ? 3.5 + 1.5 * k : 5, class: `node${sel ? " sel" : ""}${unstable === i ? " unstable" : ""}`, "data-node": i }, gn);
+    if (nodeLabels || sel) el("text", { x: px + 8, y: py - 7, class: "node-label" }, gn).textContent = i + 1;
   });
 
   frame.reactions.forEach((rx) => {
     const n = model.nodes[rx.node];
-    const [px, py] = toScreen(n.x, n.y);
+    const [px, py] = P[rx.node];
+    if (space) {
+      const v = [rx.rx, rx.ry, rx.rz ?? 0];
+      const mag = Math.hypot(...v);
+      if (mag < 1e-6) return;
+      const [ux, uy] = screenDir(n, v);
+      // Reactions push into the support from below: head at the joint's foot.
+      const hx = px - ux * 22, hy = py - uy * 22 + 26;
+      arrow(gl, hx - ux * 28, hy - uy * 28, hx, hy, "reaction");
+      el("text", { x: hx - ux * 34, y: hy - uy * 34 + 4, "text-anchor": ux > 0.3 ? "end" : ux < -0.3 ? "start" : "middle", class: "reaction-label" }, gl).textContent = fmt(mag, 1);
+      return;
+    }
     const offset = n.support === "rollerX" ? 0 : 30;
     if (Math.abs(rx.ry) > 1e-6) {
       const dir = Math.sign(rx.ry);
@@ -515,7 +744,7 @@ function render(frame = state.frame) {
     }
   });
 
-  if (state.hover && (state.tool === "node" || state.tool === "member")) {
+  if (!space && state.hover && (state.tool === "node" || state.tool === "member")) {
     const [hx, hy] = toScreen(snap(state.hover[0]), snap(state.hover[1]));
     el("circle", { cx: hx, cy: hy, r: 3, class: "cursor-dot" }, svg);
   }
@@ -524,6 +753,7 @@ function render(frame = state.frame) {
       "Blank sheet · press J and click to place joints, or open a design problem above";
   }
   drawFrame(el("g", { "aria-hidden": "true" }, svg), r.width, r.height);
+  if (space) drawTriad(el("g", { "aria-hidden": "true" }, svg), r.height);
   renderScale();
   refreshTour();
 }
@@ -585,10 +815,7 @@ function dl(rows) {
   return rows.flatMap(([k, v, cls]) => [h("dt", { text: k }), h("dd", { text: v, class: cls || undefined })]);
 }
 
-function spanOf() {
-  const xs = state.model.nodes.map((n) => n.x);
-  return xs.length ? Math.max(...xs) - Math.min(...xs) : 0;
-}
+const spanOf = () => designSpan(state.model);
 
 function renderPanel() {
   const { analysis: a, model, view } = state;
@@ -606,7 +833,7 @@ function renderPanel() {
       : `All members pass ${uls} ULS combination${uls === 1 ? "" : "s"} · ${det.label.toLowerCase()}`;
   }
 
-  const rows = [["Joints / members", `${det.joints} / ${det.members}`], ["m + r − 2j", det.degree]];
+  const rows = [["Joints / members", `${det.joints} / ${det.members}`], [`m + r − ${det.dim}j`, det.degree]];
   if (a.ok) {
     const env = a.envelope;
     const g = env.governing;
@@ -649,9 +876,9 @@ function renderCases() {
   const list = $("caseList");
   list.replaceChildren(
     ...model.cases.map((c) => {
-      const [fx, fy] = caseTotal(model, c.id);
+      const tot = caseTotal(model, c.id);
       const active = c.id === activeCase;
-      const total = Math.abs(fx) > 1e-9 ? `${fmt(fx, 1)}, ${fmt(fy, 1)}` : fmt(fy, 1);
+      const total = tot.some((v, k) => k !== 1 && Math.abs(v) > 1e-9) ? tot.map((v) => fmt(v, 1)).join(", ") : fmt(tot[1], 1);
       return h(
         "li",
         { class: active ? "active" : "" },
@@ -793,7 +1020,7 @@ function renderReactions() {
   let rows = [];
   if (a.ok) {
     const res = viewResult();
-    if (res) rows = res.reactions.map((r) => [r.node, r.rx, r.ry, ""]);
+    if (res) rows = res.reactions.map((r) => [r.node, r.rx, r.ry, r.rz, ""]);
     else {
       // Envelope: for each support, the ULS combination with the largest resultant.
       const uls = a.combos.filter((c) => c.type === "ULS");
@@ -801,16 +1028,22 @@ function renderReactions() {
         let best = null;
         for (const c of uls) {
           const r = c.reactions[k];
-          if (!best || Math.hypot(r.rx, r.ry) > Math.hypot(best[1], best[2])) best = [r.node, r.rx, r.ry, c.id];
+          if (!best || Math.hypot(r.rx, r.ry, r.rz ?? 0) > Math.hypot(best[1], best[2], best[3] ?? 0)) best = [r.node, r.rx, r.ry, r.rz, c.id];
         }
         return best;
       });
     }
   }
   $("rHead").textContent = state.view.type === "env" ? "Combo" : "";
+  const space = is3D();
+  $("rzHead").hidden = !space;
+  $("rxAbbr").title = space ? "Reaction along x" : "Horizontal reaction";
   rbody.replaceChildren(
-    ...rows.map(([node, rx, ry, combo]) =>
-      h("tr", { onclick: () => select({ type: "node", index: node }) }, h("td", { text: `${node + 1}` }), h("td", { text: fmt(rx, 2) }), h("td", { text: fmt(ry, 2) }), h("td", { class: "mute", text: combo }))
+    ...rows.map(([node, rx, ry, rz, combo]) =>
+      h("tr", { onclick: () => select({ type: "node", index: node }) },
+        h("td", { text: `${node + 1}` }), h("td", { text: fmt(rx, 2) }), h("td", { text: fmt(ry, 2) }),
+        space ? h("td", { text: fmt(rz, 2) }) : null,
+        h("td", { class: "mute", text: combo }))
     )
   );
 }
@@ -916,19 +1149,27 @@ function renderInspector() {
 
   if (sel.type === "node") {
     const n = state.model.nodes[sel.index];
+    const space = is3D();
+    const axes = space ? ["x", "y", "z"] : ["x", "y"];
     $("inspectorTitle").textContent = `Joint ${sel.index + 1}`;
-    field(body, "x (m)", numberInput(n.x, 0.5, live((v) => (n.x = v))));
-    field(body, "y (m)", numberInput(n.y, 0.5, live((v) => (n.y = v))));
-    field(body, "Support", selectInput(SUPPORT_CYCLE.map((s) => [s, SUPPORT_LABEL[s]]), n.support, live((v) => (n.support = v))));
+    for (const k of axes) field(body, `${k} (m)`, numberInput(n[k] ?? 0, 0.5, live((v) => (n[k] = v))));
+    const labels = space ? SUPPORT_LABEL : SUPPORT_LABEL_2D;
+    field(body, "Support", selectInput(supportCycle().map((s) => [s, labels[s]]), n.support, live((v) => (n.support = v))));
     const id = state.activeCase;
-    const cur = () => n.loads[id] ?? [0, 0];
+    const cur = () => n.loads[id] ?? new Array(axes.length).fill(0);
     body.append(h("p", { class: "sub", text: `Load in case ${id} · ${caseById(id)?.name ?? ""}` }));
-    field(body, `Fx ${id} (kN)`, numberInput(cur()[0], 1, live((v) => (n.loads[id] = [v, cur()[1]]))));
-    field(body, `Fy ${id} (kN)`, numberInput(cur()[1], 1, live((v) => (n.loads[id] = [cur()[0], v]))));
-    const others = Object.entries(n.loads).filter(([k, l]) => k !== id && (l[0] || l[1]));
+    axes.forEach((k, j) => {
+      field(body, `F${k} ${id} (kN)`, numberInput(cur()[j] ?? 0, 1, live((v) => {
+        const next = cur().slice();
+        next[j] = v;
+        n.loads[id] = next;
+      })));
+    });
+    const others = Object.entries(n.loads).filter(([k, l]) => k !== id && l.some(Boolean));
     if (others.length) {
-      body.append(h("p", { class: "sub other", text: others.map(([k, l]) => `${k} ${fmt(l[0], 1)}, ${fmt(l[1], 1)}`).join(" · ") }));
+      body.append(h("p", { class: "sub other", text: others.map(([k, l]) => `${k} ${l.map((v) => fmt(v, 1)).join(", ")}`).join(" · ") }));
     }
+    if (space) body.append(h("div", { class: "row-actions" }, h("button", { text: "Add joint 1 m along x", onclick: () => addJointNear(sel.index) })));
   } else {
     const m = state.model.members[sel.index];
     $("inspectorTitle").textContent = `Member ${sel.index + 1} · joints ${m.a + 1}–${m.b + 1}`;
@@ -945,6 +1186,14 @@ function renderInspector() {
       inspectorKey = "";
       update();
     }));
+    const groups = state.model.groups ?? [];
+    if (m.section && groups.length) {
+      field(body, "Sizing group", selectInput([...groups.map((g) => [g.id, `${g.name} (${g.id})`]), ["", "Own section group"]], m.group ?? "", (v) => {
+        if (v) m.group = v;
+        else delete m.group;
+        update();
+      }));
+    }
     if (!m.section) {
       field(body, "Material", selectInput(Object.entries(MATERIALS).map(([k, v]) => [k, `${v.name} (E ${v.E} GPa)`]), m.material, live((v) => (m.material = v))));
       field(body, "Area (mm²)", numberInput(m.area, 50, live((v) => (m.area = Math.max(v, 1)))));
@@ -988,10 +1237,14 @@ function select(sel) {
 }
 
 function setTool(tool) {
+  if (tool === "node" && is3D()) {
+    $("hint").textContent = HINTS_3D.node;
+    return;
+  }
   state.tool = tool;
   state.pending = null;
   document.querySelectorAll("[data-tool]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tool === tool)));
-  $("hint").textContent = HINTS[tool];
+  $("hint").textContent = (is3D() ? HINTS_3D : HINTS)[tool];
   render();
 }
 
@@ -1014,10 +1267,16 @@ svg.addEventListener("pointerdown", (evt) => {
   if (evt.button !== 0) return;
   const [wx, wy] = pointerWorld(evt);
   const t = evt.target;
-  const hitNode = t.dataset?.node !== undefined ? +t.dataset.node : nodeAt(wx, wy);
+  const space = is3D();
+  const rect = svg.getBoundingClientRect();
+  const hitNode = t.dataset?.node !== undefined ? +t.dataset.node : space ? nodeAtScreen(evt.clientX - rect.left, evt.clientY - rect.top) : nodeAt(wx, wy);
   const hitMember = t.dataset?.member !== undefined ? +t.dataset.member : -1;
   svg.setPointerCapture(evt.pointerId);
   svg.focus({ preventScroll: true });
+  if (space) {
+    pointerDown3(evt, hitNode, hitMember);
+    return;
+  }
 
   switch (state.tool) {
     case "select":
@@ -1046,7 +1305,8 @@ svg.addEventListener("pointerdown", (evt) => {
     case "support":
       if (hitNode >= 0) {
         const n = state.model.nodes[hitNode];
-        n.support = SUPPORT_CYCLE[(SUPPORT_CYCLE.indexOf(n.support) + 1) % SUPPORT_CYCLE.length];
+        const cyc = supportCycle();
+        n.support = cyc[(cyc.indexOf(n.support) + 1) % cyc.length];
         state.selection = { type: "node", index: hitNode };
       }
       break;
@@ -1061,10 +1321,62 @@ svg.addEventListener("pointerdown", (evt) => {
   update();
 });
 
+/** Space trusses: pick, orbit (drag), pan (Shift-drag); joints are not dragged in 3D. */
+function pointerDown3(evt, hitNode, hitMember) {
+  const orbitDrag = () => ({ type: evt.shiftKey ? "pan" : "orbit", sx: evt.clientX, sy: evt.clientY, ox: state.cam.ox, oy: state.cam.oy, yaw: state.orbit.yaw, pitch: state.orbit.pitch });
+  switch (state.tool) {
+    case "member":
+      if (hitNode < 0) {
+        state.drag = orbitDrag();
+        return;
+      }
+      if (state.pending === null) state.pending = hitNode;
+      else {
+        addMember(state.pending, hitNode);
+        state.pending = hitNode;
+      }
+      break;
+    case "support":
+    case "load":
+      if (hitNode < 0) {
+        state.drag = orbitDrag();
+        return;
+      }
+      if (state.tool === "support") {
+        const n = state.model.nodes[hitNode];
+        const cyc = supportCycle();
+        n.support = cyc[(cyc.indexOf(n.support) + 1) % cyc.length];
+      } else addLoad(hitNode, 0, -10);
+      state.selection = { type: "node", index: hitNode };
+      inspectorKey = "";
+      break;
+    default:
+      if (hitNode >= 0) state.selection = { type: "node", index: hitNode };
+      else if (hitMember >= 0) state.selection = { type: "member", index: hitMember };
+      else {
+        state.drag = { ...orbitDrag(), clear: true, moved: false };
+        return;
+      }
+  }
+  update();
+}
+
 svg.addEventListener("pointermove", (evt) => {
   const [wx, wy] = pointerWorld(evt);
   state.hover = [wx, wy];
+  const rect = svg.getBoundingClientRect();
+  state.hoverPx = [evt.clientX - rect.left, evt.clientY - rect.top];
   const d = state.drag;
+  if (d?.type === "orbit") {
+    const dx = evt.clientX - d.sx, dy = evt.clientY - d.sy;
+    if (Math.hypot(dx, dy) > 3) d.moved = true;
+    state.orbitTween = null;
+    state.orbit.yaw = d.yaw + dx * 0.008;
+    state.orbit.pitch = Math.min(Math.PI / 2, Math.max(-0.15, d.pitch + dy * 0.008));
+    renderOrientPicker();
+    render();
+    return;
+  }
   if (d?.type === "node") {
     const n = state.model.nodes[d.index];
     const [nx, ny] = [snap(wx), snap(wy)];
@@ -1079,14 +1391,17 @@ svg.addEventListener("pointermove", (evt) => {
   if (d?.type === "pan") {
     state.cam.ox = d.ox + evt.clientX - d.sx;
     state.cam.oy = d.oy + evt.clientY - d.sy;
+    if (Math.hypot(evt.clientX - d.sx, evt.clientY - d.sy) > 3) d.moved = true;
   }
   if (d?.type === "pan" || state.tool === "member" || state.tool === "node") render();
 });
 
 svg.addEventListener("pointerup", () => {
-  const wasNode = state.drag?.type === "node";
+  const d = state.drag;
   state.drag = null;
-  if (wasNode) commit();
+  if (d?.type === "node") commit();
+  // A click on empty paper in 3D clears the selection; a drag only turns the view.
+  else if (d?.clear && !d.moved && state.selection) select(null);
 });
 svg.addEventListener("pointerleave", () => {
   state.hover = null;
@@ -1100,11 +1415,13 @@ svg.addEventListener(
     const r = svg.getBoundingClientRect();
     const px = evt.clientX - r.left;
     const py = evt.clientY - r.top;
-    const [wx, wy] = toWorld(px, py);
     const factor = Math.exp(-evt.deltaY * 0.0015);
-    state.cam.scale = Math.min(Math.max(state.cam.scale * factor, 8), 400);
-    state.cam.ox = px - wx * state.cam.scale;
-    state.cam.oy = py + wy * state.cam.scale;
+    const next = Math.min(Math.max(state.cam.scale * factor, 8), 400);
+    // Keep the point under the cursor fixed (the projection is linear in scale and offset).
+    const k = next / state.cam.scale;
+    state.cam.scale = next;
+    state.cam.ox = px - (px - state.cam.ox) * k;
+    state.cam.oy = py - (py - state.cam.oy) * k;
     render();
   },
   { passive: false }
@@ -1128,7 +1445,19 @@ document.addEventListener("keydown", (evt) => {
   }
   if (inField || mod || evt.altKey || $("keys").open || tourActive()) return;
   const k = evt.key.toLowerCase();
+  const orient = Object.entries(ORIENTS).find(([, o]) => o.key === evt.key);
   if (evt.key === "?") openKeys();
+  else if (orient && is3D()) setOrient(orient[0]);
+  else if (is3D() && evt.target === svg && evt.key.startsWith("Arrow")) {
+    evt.preventDefault();
+    state.orbitTween = null;
+    const step = Math.PI / 18;
+    if (evt.key === "ArrowLeft") state.orbit.yaw -= step;
+    else if (evt.key === "ArrowRight") state.orbit.yaw += step;
+    else state.orbit.pitch = Math.min(Math.PI / 2, Math.max(-0.15, state.orbit.pitch + (evt.key === "ArrowUp" ? step : -step)));
+    renderOrientPicker();
+    render();
+  }
   else if (KEY_TOOLS[k]) setTool(KEY_TOOLS[k]);
   else if (k === "t") toggleTheme();
   else if (k === "d") {
@@ -1155,6 +1484,7 @@ document.querySelectorAll("[data-tool]").forEach((b) => b.addEventListener("clic
 $("viewSelect").addEventListener("change", (e) => setView(parseViewKey(e.target.value)));
 $("viewPrev").addEventListener("click", () => stepView(-1));
 $("viewNext").addEventListener("click", () => stepView(1));
+for (const b of document.querySelectorAll("[data-orient]")) b.addEventListener("click", () => setOrient(b.dataset.orient));
 
 const presetSel = $("preset");
 presetSel.add(new Option("Open a design problem…", "", true, true));
@@ -1194,6 +1524,13 @@ $("export").addEventListener("click", () => {
           combinations: a.combos.map(({ id, type, label, rule, forces, reactions, maxDisplacement }) => ({ id, type, label, rule, memberForces: forces, reactions, maxDisplacement })),
           envelope: a.envelope.members.map((m) => ({ member: m.index + 1, section: m.section.label, maxTension: m.maxT, maxTensionCombo: m.maxTCombo, maxCompression: m.maxC, maxCompressionCombo: m.maxCCombo, utilisation: m.util, governingCombo: m.utilCombo, mode: m.check.mode, ok: m.ok })),
           steelMassKg: a.mass,
+          sizing: {
+            groupedBy: state.model.groups?.length ? "role" : "section",
+            groups: groupSummary(state.model, a),
+            lastRun: lastSizing && lastSizing.snapshot === JSON.stringify(state.model)
+              ? { before: lastSizing.result.before, after: lastSizing.result.after, changes: lastSizing.result.groups.map(({ id, name, from, to, locked, members }) => ({ group: id, name, from: SECTIONS[from].label, to: SECTIONS[to].label, locked, members: members.map((i) => i + 1) })) }
+              : null,
+          },
         }
       : { error: a.reason },
   };
@@ -1229,9 +1566,25 @@ function loadModel(model) {
   state.activeCase = model.cases[0]?.id;
   state.view = { type: "env" };
   state.frame = null;
+  state.highlight = null;
   inspectorKey = "";
+  if (model.dim === 3) Object.assign(state.orbit, { yaw: ORIENTS.iso.yaw, pitch: ORIENTS.iso.pitch });
   fitView();
+  renderOrientPicker(model.dim === 3 ? "iso" : null);
+  syncDimUi();
   update();
+}
+
+/** Tools, labels and hints that differ between a plane and a space truss. */
+function syncDimUi() {
+  const space = is3D();
+  $("orient").hidden = !space;
+  document.querySelector('[data-tool="node"]').disabled = space;
+  $("canvas").setAttribute("aria-label", space
+    ? "Space truss drawing. Drag to orbit, Shift-drag to pan, keys 1 to 4 for iso, front, side and plan views."
+    : "Truss drawing. Use the tools above to add joints and members.");
+  if (state.tool === "node" && space) setTool("select");
+  else setTool(state.tool);
 }
 
 /* ---------- member sizing ---------- */
@@ -1252,6 +1605,7 @@ function renderSizing() {
   }
   $("sizeState").replaceChildren(...dl(rows));
   $("sizeBtn").disabled = !a.ok || !state.model.members.length;
+  renderGroups();
   const box = $("sizeResult");
   if (!lastSizing || lastSizing.snapshot !== JSON.stringify(state.model)) {
     if (lastSizing) {
@@ -1265,6 +1619,92 @@ function renderSizing() {
 }
 
 const short = (key) => SECTIONS[key]?.short ?? key;
+
+const LOCK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>';
+const OPEN_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.6"/></svg>';
+
+function setHighlight(members) {
+  state.highlight = members ? new Set(members) : null;
+  render();
+}
+
+/** Group table: one row per sizing group with its family, lock, sections and worst utilisation. */
+function renderGroups() {
+  const { model, analysis: a } = state;
+  const byRole = !!model.groups?.length;
+  $("grpRole").setAttribute("aria-pressed", String(byRole));
+  $("grpSection").setAttribute("aria-pressed", String(!byRole));
+  const groups = sizingGroups(model);
+  const named = new Map((model.groups ?? []).map((g) => [g.id, g]));
+  const body = $("groupTable").querySelector("tbody");
+  const focusKey = body.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  body.replaceChildren(
+    ...groups.map((g) => {
+      const secs = [...new Set(g.members.map((i) => model.members[i].section))];
+      const util = a.ok ? Math.max(0, ...g.members.map((i) => a.envelope.members[i].util)) : null;
+      const ok = a.ok ? g.members.every((i) => a.envelope.members[i].ok) : true;
+      const ng = named.get(g.id);
+      const label = ng ? g.name : "Shared section";
+      const family = ng
+        ? (() => {
+            const sel = selectInput(Object.entries(FAMILY_LABEL), g.shape, (v) => {
+              ng.family = v;
+              update();
+            });
+            sel.className = "fam";
+            sel.dataset.key = `fam:${g.id}`;
+            sel.setAttribute("aria-label", `Shape family for ${g.name}`);
+            return sel;
+          })()
+        : h("span", { class: "mute", text: FAMILY_LABEL[g.shape] });
+      const lock = ng
+        ? (() => {
+            const b = h("button", {
+              class: `lock${g.locked ? " on" : ""}`,
+              "aria-pressed": String(g.locked),
+              "aria-label": `${g.locked ? "Unlock" : "Lock"} ${g.name}`,
+              title: g.locked ? "Locked: sizing keeps these sections" : "Lock to keep these sections when sizing",
+              "data-key": `lock:${g.id}`,
+              onclick: () => {
+                ng.locked = !ng.locked;
+                update();
+              },
+            });
+            b.innerHTML = g.locked ? LOCK_ICON : OPEN_ICON;
+            return b;
+          })()
+        : null;
+      return h("tr", {
+          class: g.locked ? "locked" : "",
+          onpointerenter: () => setHighlight(g.members),
+          onpointerleave: () => setHighlight(null),
+          onfocusin: () => setHighlight(g.members),
+          onfocusout: () => setHighlight(null),
+        },
+        h("th", { scope: "row" }, h("b", { text: ng ? g.id : "" }), h("span", { text: label }), h("small", { text: `${g.members.length} × ${secs.length === 1 ? short(secs[0]) : `${secs.length} sizes`}` })),
+        h("td", {}, family),
+        h("td", { class: `gu${ok ? "" : " bad"}` }, util === null ? "–" : h("span", { class: "ucell" }, utilBar(util, ok), fmtUtil(util))),
+        h("td", { class: "gl" }, lock),
+      );
+    })
+  );
+  if (focusKey) body.querySelector(`[data-key="${focusKey}"]`)?.focus();
+  $("groupNote").textContent = byRole
+    ? "Each group gets one size from its family. Lock a group to keep its sections."
+    : "Members sharing a section are sized together. Group by role to size chords and web separately.";
+}
+
+function setGrouping(byRole) {
+  if (byRole === !!state.model.groups?.length) return;
+  const next = byRole ? groupByRole(state.model) : ungroup(state.model);
+  state.model.members = next.members;
+  if (next.groups.length) state.model.groups = next.groups;
+  else delete state.model.groups;
+  inspectorKey = "";
+  update();
+}
+$("grpRole").addEventListener("click", () => setGrouping(true));
+$("grpSection").addEventListener("click", () => setGrouping(false));
 
 function sizingReport(r) {
   const { before, after, history: steps } = r;
@@ -1298,7 +1738,7 @@ function sizingReport(r) {
     h("ul", { class: "size-groups" },
       ...r.groups.map((g) =>
         h("li", {},
-          h("span", { class: g.from === g.to ? "same" : "", text: g.from === g.to ? `${short(g.to)} kept` : `${short(g.from)} → ${short(g.to)}` }),
+          h("span", { class: g.from === g.to ? "same" : "", text: `${g.name && g.name !== short(g.from) ? `${g.name}: ` : ""}${g.locked ? `${short(g.to)} locked` : g.from === g.to ? `${short(g.to)} kept` : `${short(g.from)} → ${short(g.to)}`}` }),
           h("span", { class: "n", text: `${g.members.length} member${g.members.length === 1 ? "" : "s"}` })))),
   );
   return out;
@@ -1368,9 +1808,13 @@ function applyEntry(entry, fromN) {
   if (sel && sel.index >= (sel.type === "node" ? state.model.nodes : state.model.members).length) state.selection = null;
   state.pending = null;
   inspectorKey = "";
-  if (crossesOpen(fromN, entry.n)) fitView();
+  if (crossesOpen(fromN, entry.n)) {
+    if (is3D()) Object.assign(state.orbit, { yaw: ORIENTS.iso.yaw, pitch: ORIENTS.iso.pitch });
+    fitView();
+  }
   applying = true;
   update();
+  syncDimUi();
   applying = false;
   renderRevisions();
 }
@@ -1457,6 +1901,10 @@ function renderTitleBlock() {
 
 /** Drawing scale at 96 CSS px per inch, rounded to two significant figures. */
 function renderScale() {
+  if (is3D()) {
+    $("tbScale").textContent = "NTS";
+    return;
+  }
   const mmPerPx = 25.4 / 96;
   const n = 1000 / (state.cam.scale * mmPerPx);
   const p = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1);
@@ -1497,7 +1945,7 @@ function heroJointRect() {
     if (score < Math.abs(b.y - top) * 10 + Math.abs(b.x - mid)) best = i;
   });
   const r = svg.getBoundingClientRect();
-  const [px, py] = toScreen(nodes[best].x, nodes[best].y);
+  const [px, py] = projectNode(nodes[best]);
   return new DOMRect(r.left + px - 16, r.top + py - 16, 32, 32);
 }
 

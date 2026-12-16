@@ -108,12 +108,120 @@ function roof() {
   return { nodes, members, cases };
 }
 
+/* ---------- space trusses (y up, plan in x–z) ---------- */
+
+// Camera tripod-style shear legs: three CHS legs to an apex hoist point.
+// Closed form: each leg carries P·L / (3H) in compression.
+function tripod() {
+  const R = 2, H = 4;
+  const nodes = [0, 1, 2].map((k) => {
+    const t = (2 * Math.PI * k) / 3 + 0.95; // legs spread evenly across the default iso view
+    return { x: R * Math.cos(t), y: 0, z: R * Math.sin(t), support: "pin" };
+  });
+  nodes.push({ x: 0, y: H, z: 0, loads: { D: [0, -2, 0], L: [0, -20, 0] } });
+  const members = [0, 1, 2].map((k) => ({ a: k, b: 3, section: "CHS73x4.8" }));
+  const cases = [
+    { id: "D", kind: "D", name: "Rigging + self-weight", selfWeight: true },
+    { id: "L", kind: "L", name: "Hoisted load 20 kN" },
+  ];
+  return { dim: 3, nodes, members, cases };
+}
+
+// Lattice transmission tower: 3.6 m square base tapering to 1.2 m at 12 m,
+// four 3 m panels with single face diagonals, a plan-braced top, and a
+// cross-arm each side carrying a conductor. Wind on the tower faces and the
+// conductors acts in +x.
+function tower() {
+  const levels = 5, H = 12, b0 = 1.8, b1 = 0.6;
+  const nodes = [];
+  const members = [];
+  const id = (lv, c) => lv * 4 + c;
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (let lv = 0; lv < levels; lv++) {
+    const y = (H * lv) / (levels - 1);
+    const b = b0 + ((b1 - b0) * lv) / (levels - 1);
+    for (const [cx, cz] of corners) {
+      const n = { x: cx * b, y, z: cz * b, loads: {} };
+      if (lv === 0) n.support = "pin";
+      else n.loads = { W1: [0.9 * (levels - lv) / (levels - 1) + 0.4, 0, 0] };
+      nodes.push(n);
+    }
+  }
+  for (let lv = 0; lv < levels - 1; lv++) {
+    for (let c = 0; c < 4; c++) members.push({ a: id(lv, c), b: id(lv + 1, c), section: "SHS102x6.4" });
+    for (let c = 0; c < 4; c++) {
+      const c2 = (c + 1) % 4;
+      // Face diagonals alternate direction panel to panel (a K-free single-lattice face).
+      members.push(lv % 2 ? { a: id(lv, c), b: id(lv + 1, c2), section: "CHS73x4.8" } : { a: id(lv, c2), b: id(lv + 1, c), section: "CHS73x4.8" });
+    }
+  }
+  for (let lv = 1; lv < levels; lv++) for (let c = 0; c < 4; c++) members.push({ a: id(lv, c), b: id(lv, (c + 1) % 4), section: "SHS64x4.8" });
+  // Plan bracing at the top and the cross-arm level so the head does not rack.
+  const top = levels - 1;
+  members.push({ a: id(top, 0), b: id(top, 2), section: "SHS64x4.8" });
+  members.push({ a: id(top - 1, 1), b: id(top - 1, 3), section: "SHS64x4.8" });
+  // Cross-arms: a tip on each side, tied to the two nearest top corners and braced down to the level below.
+  const conductor = (sx) => ({ D: [0, -6, 0], S: [0, -4, 0], W1: [2.5, 0, 0] });
+  for (const sx of [-1, 1]) {
+    const tip = nodes.length;
+    nodes.push({ x: sx * 3.6, y: H, z: 0, loads: conductor(sx) });
+    const near = sx < 0 ? [0, 3] : [1, 2];
+    for (const c of near) members.push({ a: id(top, c), b: tip, section: "SHS76x4.8" });
+    for (const c of near) members.push({ a: id(top - 1, c), b: tip, section: "CHS73x4.8" });
+  }
+  const cases = [
+    { id: "D", kind: "D", name: "Conductors, insulators + self-weight", selfWeight: true },
+    { id: "S", kind: "S", name: "Ice on conductors" },
+    { id: "W1", kind: "W", name: "Wind +x on tower and conductors" },
+  ];
+  return { dim: 3, nodes, members, cases };
+}
+
+// Square-on-square offset space-frame roof, 8 m × 8 m on four corner columns.
+// Top grid 2 m, bottom grid offset half a module and 1.4 m down.
+// Roof dead 0.8 kPa, snow 1.6 kPa (Waterloo), 4 m² tributary per top joint.
+function spaceRoof() {
+  const N = 4, a = 2, d = 1.4;
+  const nodes = [];
+  const members = [];
+  const top = (i, k) => i * (N + 1) + k;
+  for (let i = 0; i <= N; i++) {
+    for (let k = 0; k <= N; k++) {
+      const edge = (i === 0 || i === N ? 0.5 : 1) * (k === 0 || k === N ? 0.5 : 1);
+      nodes.push({ x: i * a, y: d, z: k * a, loads: { D: [0, -3.2 * edge, 0], S: [0, -6.4 * edge, 0] } });
+    }
+  }
+  const base = nodes.length;
+  const bot = (i, k) => base + i * N + k;
+  for (let i = 0; i < N; i++) for (let k = 0; k < N; k++) nodes.push({ x: (i + 0.5) * a, y: 0, z: (k + 0.5) * a });
+  for (const [i, k, s] of [[0, 0, "pin"], [N, 0, "guideX"], [N, N, "pin"], [0, N, "guideZ"]]) nodes[top(i, k)].support = s;
+  for (let i = 0; i <= N; i++) for (let k = 0; k < N; k++) {
+    members.push({ a: top(i, k), b: top(i, k + 1), section: "CHS73x4.8" });
+    members.push({ a: top(k, i), b: top(k + 1, i), section: "CHS73x4.8" });
+  }
+  for (let i = 0; i < N; i++) for (let k = 0; k < N - 1; k++) {
+    members.push({ a: bot(i, k), b: bot(i, k + 1), section: "CHS60.3x3.9" });
+    members.push({ a: bot(k, i), b: bot(k + 1, i), section: "CHS60.3x3.9" });
+  }
+  for (let i = 0; i < N; i++) for (let k = 0; k < N; k++) {
+    for (const [di, dk] of [[0, 0], [1, 0], [0, 1], [1, 1]]) members.push({ a: bot(i, k), b: top(i + di, k + dk), section: "CHS48.3x3.7" });
+  }
+  const cases = [
+    { id: "D", kind: "D", name: "Roofing 0.8 kPa + self-weight", selfWeight: true },
+    { id: "S", kind: "S", name: "Snow 1.6 kPa" },
+  ];
+  return { dim: 3, nodes, members, cases };
+}
+
 export const PRESETS = {
   pratt: { label: "Pratt bridge", title: "18 m Pratt footbridge", build: () => chordTruss(6, 3, 3, "pratt") },
   howe: { label: "Howe bridge", title: "18 m Howe footbridge", build: () => chordTruss(6, 3, 3, "howe") },
   warren: { label: "Warren bridge", title: "15 m Warren footbridge", build: () => warren(5, 3, 2.6) },
   roof: { label: "Fink roof", title: "12 m Fink roof truss, Waterloo", build: roof },
   cantilever: { label: "Cantilever bracket", title: "Wall-mounted hoist bracket", build: cantilever },
+  tower: { label: "Transmission tower (3D)", title: "12 m lattice transmission tower", build: tower, space: true },
+  spaceRoof: { label: "Space-frame roof (3D)", title: "8 m × 8 m space-frame roof", build: spaceRoof, space: true },
+  tripod: { label: "Shear-leg tripod (3D)", title: "Shear-leg tripod, 20 kN hoist", build: tripod, space: true },
   blank: { label: "Blank sheet", title: "Untitled truss", build: () => ({ nodes: [], members: [] }) },
 };
 
@@ -121,6 +229,7 @@ export const PRESETS = {
 export function buildPreset(key) {
   const m = PRESETS[key].build();
   return normaliseModel({
+    dim: m.dim,
     nodes: m.nodes.map((n) => ({ ...n, loads: { ...n.loads } })),
     members: m.members.map((mem) => (mem.section ? { a: mem.a, b: mem.b, section: mem.section } : { a: mem.a, b: mem.b, material: "steel", area: 4000 })),
     title: PRESETS[key].title,

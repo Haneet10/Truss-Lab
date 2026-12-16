@@ -10,6 +10,40 @@ that joint. Every load case is a separate right-hand side, and because the
 model is linear every combination is the factored sum of case results
 (displacements, member forces and reactions).
 
+### Space trusses
+
+A model with `dim: 3` has joints `{x, y, z}` with **y vertical**, so gravity
+and self-weight act in −y exactly as in a plane truss and the plan is the
+x–z plane. Each joint has three translational freedoms and each member adds
+`k · tᵀt` with `t = [−l, −m, −n, l, m, n]`, the direction cosines of the
+member (Weaver and Gere, *Matrix Analysis of Framed Structures*, 3rd ed.,
+§4.4; Kassimali, *Matrix Analysis of Structures*, 2nd ed., ch. 8). Maxwell's
+count becomes `m + r − 3j`. Supports in 3D:
+
+| Support | Holds | Typical use |
+|---|---|---|
+| pin | x, y, z | anchor bolts on a base plate |
+| rollerY | y | bearing on a horizontal surface |
+| guideX | y, z (slides along x) | slotted bearing for thermal movement |
+| guideZ | x, y (slides along z) | slotted bearing at right angles |
+| rollerX, rollerZ | x or z | bearing against a wall |
+
+A plane truss drawn in 3D with its out-of-plane freedoms held gives the plane
+answer to round-off; the tests check this. The same NBCC combinations and
+CSA S16 checks apply member by member. For the span/360 deflection limit a
+space truss uses its shorter plan dimension, since a two-way grid deflects
+across its short span.
+
+Closed forms used in the tests:
+
+- **Tripod** (three equal legs from a base circle of radius `R` to an apex at
+  height `H`, apex load `P`): `N = −P·L / (3H)` in each leg; each base takes
+  `P/3` up and `P·R / (3H)` inward; apex settlement `Σ N n L / EA`.
+- **Regular tetrahedron** on a statically determinate support set, base side
+  `a`, apex load `P`: legs `N = −P·L / (3H)`; the radial thrust `P·R / (3H)`
+  at each base corner is taken by two sides at 30° to the radius, so each
+  side carries `T = P·a / (9H)` in tension.
+
 Self-weight: `w = m · L · g` per member (`m` in kg/m from the section, `g =
 9.80665 m/s²`), half lumped at each end joint, in any dead case with
 "self-weight" ticked.
@@ -69,10 +103,26 @@ same column curve. They are labelled indicative in the app.
 
 ## Member sizing
 
-[`src/optimise.js`](../src/optimise.js). Members that share a library
-section form a group and keep their shape family (square HSS, round HSS or
-bar). Candidates are the family's sections that are Class 3 or better in
-axial compression, lightest first.
+[`src/optimise.js`](../src/optimise.js). Members are sized in groups, the
+way a fabricator wants them: one size per group.
+
+- **By role** ([`src/roles.js`](../src/roles.js)). In a plane truss, at the
+  midpoint of each non-vertical member the app looks at every non-vertical
+  member passing over that x: the highest is top chord, the lowest bottom
+  chord, anything between a diagonal; members within 5° of vertical are
+  verticals. Sloping rafters and Pratt end posts come out as top chord, which
+  is how they are detailed. In a space truss, members within 15° of vertical
+  are verticals (tower legs lean about 8°), members within 5° of horizontal
+  are top or bottom chords by level, and the rest are diagonals. Each group
+  has a shape family the user can change and can be locked, which keeps its
+  sections while the others are sized. Any member can be moved to another
+  group in its inspector.
+- **By section.** Without role groups, members that share a library section
+  form a group and keep their shape family.
+
+Candidates are the family's sections that are Class 3 or better in axial
+compression, lightest first. A group whose family was changed starts from
+that family's lightest section.
 
 1. **Strength.** Analyse, then give each group the lightest candidate for
    which every member passes `Tf ≤ Tr`, `Cf ≤ Cr` and the slenderness limit
@@ -103,5 +153,7 @@ superposition, self-weight equilibrium, envelopes, share-link round trips
 and hostile links, that every preset passes every combination in
 equilibrium, member sizing against hand-sized tension and compression
 members, local minimality of every sized preset, a shallow truss sized by
-deflection, and the revision log (undo, redo and its plain-language edit
+deflection, role detection on the Pratt, Fink, space roof and tower, group
+families and locks, the tripod and tetrahedron closed forms, a plane truss
+re-solved in 3D, tower overturning equilibrium, and the revision log (undo, redo and its plain-language edit
 descriptions).

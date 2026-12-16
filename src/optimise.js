@@ -1,4 +1,4 @@
-import { analyse } from "./solver.js";
+import { analyse, dimOf, dispLength } from "./solver.js";
 import { SECTIONS, SLENDERNESS_LIMIT, checkMember, isNonSlender } from "./sections.js";
 
 /**
@@ -6,10 +6,12 @@ import { SECTIONS, SLENDERNESS_LIMIT, checkMember, isNonSlender } from "./sectio
  * passes every ultimate combination, then stiffen until the live/snow
  * deflection limit is met.
  *
- * Groups. Members that share a library section are sized together, the way a
- * fabricator would want (one top-chord size, one web size). A group keeps its
- * shape family, so square HSS chords stay square HSS. Members with a generic
- * material and area are left alone.
+ * Groups. Members in a named group (model.groups, usually top chord, bottom
+ * chord, verticals and diagonals from detectRoles in roles.js) are sized
+ * together and take the group's shape family; a locked group keeps its
+ * sections. Any other members that share a library section form a group of
+ * their own and keep their shape family, so square HSS stays square HSS.
+ * Members with a generic material and area are left alone.
  *
  * Method.
  *  1. Strength, free. Analyse, then give each group the lightest section whose
@@ -37,21 +39,56 @@ export function candidates(shape) {
     .sort((a, b) => a.mass - b.mass || a.A - b.A);
 }
 
-/** Members that share a library section form a group. */
+/**
+ * Sizing groups: one per named group with members, then one per library
+ * section among the ungrouped members. `key` is the starting section (the
+ * heaviest in the group, or the lightest of the family when the family was
+ * changed to one the group does not use yet).
+ * @returns {{id:string, name:string, key:string, shape:string, members:number[], locked:boolean}[]}
+ */
 export function sizingGroups(model) {
-  const map = new Map();
+  const out = [];
+  const named = new Map((model.groups ?? []).map((g) => [g.id, g]));
+  const byGroup = new Map();
+  const bySection = new Map();
   model.members.forEach((m, i) => {
     if (!m.section || !SECTIONS[m.section]) return;
-    if (!map.has(m.section)) map.set(m.section, { key: m.section, shape: SECTIONS[m.section].shape, members: [] });
-    map.get(m.section).members.push(i);
+    if (m.group !== undefined && named.has(m.group)) {
+      if (!byGroup.has(m.group)) byGroup.set(m.group, []);
+      byGroup.get(m.group).push(i);
+    } else {
+      if (!bySection.has(m.section)) bySection.set(m.section, []);
+      bySection.get(m.section).push(i);
+    }
   });
-  return [...map.values()];
+  for (const g of model.groups ?? []) {
+    const members = byGroup.get(g.id);
+    if (!members) continue;
+    const heaviest = members.map((i) => SECTIONS[model.members[i].section]).reduce((h, s) => (s.mass > h.mass ? s : h));
+    const shape = g.family && candidates(g.family).length ? g.family : heaviest.shape;
+    const key = heaviest.shape === shape ? heaviest.key : candidates(shape)[0].key;
+    out.push({ id: g.id, name: g.name, key, shape, members, locked: !!g.locked });
+  }
+  for (const [key, members] of bySection) {
+    out.push({ id: key, name: SECTIONS[key].short ?? key, key, shape: SECTIONS[key].shape, members, locked: false });
+  }
+  return out;
 }
 
-/** Horizontal extent of the joints, m. */
+/**
+ * Span for the deflection limit, m: the horizontal extent of a plane truss;
+ * for a space truss the shorter plan dimension (x or z) when both are
+ * non-zero, since a two-way grid deflects across its short span.
+ */
 export function spanOf(model) {
-  const xs = model.nodes.map((n) => n.x);
-  return xs.length ? Math.max(...xs) - Math.min(...xs) : 0;
+  if (!model.nodes.length) return 0;
+  const ext = (k) => {
+    const v = model.nodes.map((n) => n[k] ?? 0);
+    return Math.max(...v) - Math.min(...v);
+  };
+  if (dimOf(model) !== 3) return ext("x");
+  const [ex, ez] = [ext("x"), ext("z")];
+  return ex > 1e-9 && ez > 1e-9 ? Math.min(ex, ez) : Math.max(ex, ez);
 }
 
 /**
@@ -65,7 +102,7 @@ export function liveDeflection(model, a, ratio = DEFLECTION_RATIO) {
   for (const c of model.cases) {
     if (!VARIABLE_KINDS.has(c.kind) || !a.cases[c.id]) continue;
     a.cases[c.id].displacements.forEach((u, n) => {
-      const v = Math.hypot(u.dx, u.dy);
+      const v = dispLength(u);
       if (v > worst.value) worst = { value: v, caseId: c.id, node: n };
     });
   }
@@ -98,11 +135,14 @@ const withSections = (model, keys, groups) => {
  * @returns {{ok:boolean, model?:object, reason?:string, before:object, after?:object, groups?:object[], history:object[], converged:boolean, notes:string[]}}
  */
 export function sizeMembers(model, { deflection = true, ratio = DEFLECTION_RATIO } = {}) {
-  const groups = sizingGroups(model);
+  const all = sizingGroups(model);
+  const groups = all.filter((g) => !g.locked);
+  const locked = all.filter((g) => g.locked);
   const a0 = analyse(model);
   if (!a0.ok) return { ok: false, reason: a0.reason, history: [], converged: false, notes: [] };
   const before = summary(model, a0, ratio);
-  if (!groups.length) return { ok: false, reason: "No members use library sections, so there is nothing to size.", before, history: [], converged: false, notes: [] };
+  if (!all.length) return { ok: false, reason: "No members use library sections, so there is nothing to size.", before, history: [], converged: false, notes: [] };
+  if (!groups.length) return { ok: false, reason: "Every group is locked. Unlock a group to size it.", before, history: [], converged: false, notes: [] };
 
   const lists = groups.map((g) => candidates(g.shape));
   let keys = groups.map((g) => g.key);
@@ -183,13 +223,21 @@ export function sizeMembers(model, { deflection = true, ratio = DEFLECTION_RATIO
     }
 
     const after = summary(current, a, ratio);
-    if (!after.strengthOk) notes.push("Some members fail with the heaviest section in their shape family. Add depth or members, or change the section family.");
+    if (!after.strengthOk) {
+      const lockedFail = locked.some((g) => g.members.some((i) => !a.envelope.members[i].ok));
+      notes.push(lockedFail
+        ? "A locked group fails its checks. Unlock it or pick a heavier section for it."
+        : "Some members fail with the heaviest section in their shape family. Add depth or members, or change the section family.");
+    }
     return {
       ok: true,
       model: current,
       before,
       after,
-      groups: groups.map((g, k) => ({ members: g.members, from: g.key, to: keys[k] })),
+      groups: [
+        ...groups.map((g, k) => ({ id: g.id, name: g.name, members: g.members, from: g.key, to: keys[k], locked: false })),
+        ...locked.map((g) => ({ id: g.id, name: g.name, members: g.members, from: g.key, to: g.key, locked: true })),
+      ],
       history,
       converged,
       notes,
@@ -209,4 +257,26 @@ function summary(model, a, ratio) {
     deflectionLimit: d.limit,
     deflectionOk: d.ok,
   };
+}
+
+/**
+ * Per-group summary of a design for the JSON export: the section(s) each
+ * group uses, its steel mass and its worst utilisation.
+ */
+export function groupSummary(model, a) {
+  return sizingGroups(model).map((g) => {
+    const secs = [...new Set(g.members.map((i) => model.members[i].section))];
+    const env = a?.ok ? g.members.map((i) => a.envelope.members[i]) : [];
+    return {
+      group: g.id,
+      name: g.name,
+      family: g.shape,
+      locked: g.locked,
+      sections: secs.map((k) => SECTIONS[k].label),
+      members: g.members.map((i) => i + 1),
+      massKg: env.reduce((s, e) => s + e.section.mass * e.length, 0),
+      maxUtilisation: Math.max(0, ...env.map((e) => e.util)),
+      ok: env.every((e) => e.ok),
+    };
+  });
 }
