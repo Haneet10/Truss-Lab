@@ -1,5 +1,6 @@
-import { analyse, MATERIALS, memberSection, supportTypes, dimOf, dispLength } from "./solver.js";
-import { SECTIONS, SECTION_GROUPS, checkMember, SLENDERNESS_LIMIT, PHI } from "./sections.js";
+import { analyse, MATERIALS, memberSection, supportTypesFor, dimOf, dispLength } from "./solver.js";
+import { SECTIONS, SECTION_GROUPS, checkMember, SLENDERNESS_LIMIT, PHI, flexure } from "./sections.js";
+import { momentAt, shearAt, axialAt, peakMoment, deflectedPoints } from "./frame.js";
 import { KINDS, nextCaseId, caseTotal } from "./loads.js";
 import { PRESETS, buildPreset } from "./presets.js";
 import { decodeModel, encodeModel, isLegacyLink } from "./link.js";
@@ -16,9 +17,10 @@ const MAX_CASES = 8;
 const SUPPORT_LABEL = {
   none: "Free", pin: "Pin", rollerY: "Roller (vertical reaction)", rollerX: "Roller (x reaction)",
   rollerZ: "Roller (z reaction)", guideX: "Guide sliding along x", guideZ: "Guide sliding along z",
+  fixed: "Fixed (holds rotation)",
 };
 const SUPPORT_LABEL_2D = { ...SUPPORT_LABEL, rollerX: "Roller (horizontal reaction)" };
-const supportCycle = () => supportTypes(dimOf(state.model)); // click order: free → pin → rollers (and guides in 3D)
+const supportCycle = () => supportTypesFor(state.model); // click order: free → pin → rollers (guides in 3D, fixed in a frame)
 const FAMILY_LABEL = { square: "Square HSS", round: "Round HSS", bar: "Round bar" };
 const HINTS_3D = {
   select: "Drag to orbit · Shift-drag to pan · scroll to zoom · 1–4 views · [ ] step through results",
@@ -34,9 +36,18 @@ const HINTS = {
   support: "Click a joint to cycle: free → pin → roller (vertical) → roller (horizontal)",
   load: "Click a joint to add 10 kN downward to the active load case",
 };
+const HINTS_FRAME = {
+  ...HINTS,
+  support: "Click a joint to cycle: free → pin → roller (vertical) → roller (horizontal) → fixed",
+  load: "Click a joint for 10 kN, or a member for 5 kN/m downward, in the active load case",
+};
+const DIAGRAMS = { M: "Moment", V: "Shear", N: "Axial", off: "Off" };
+const DIAGRAM_UNIT = { M: "kN·m", V: "kN", N: "kN" };
+const DIAGRAM_PX = 54; // the largest ordinate on the sheet, px
+const DIAGRAM_SAMPLES = 32;
 const COMMIT_IDLE_MS = 500; // typing and stepping inputs settle into one revision
 const TOUR_KEY = "truss-tour-v1";
-const COLOR_VAR = { t: "--tension", c: "--compression", z: "--zero", n: "--zero" };
+const COLOR_VAR = { t: "--tension", c: "--compression", z: "--zero", n: "--zero", f: "--ink" };
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 const svg = document.getElementById("canvas");
@@ -57,6 +68,7 @@ const state = {
   orbitTween: null,
   highlight: null, // Set of member indices to underline (sizing group hover)
   showDeformed: true,
+  diagram: "M", // frames: which internal force to draw along the members
   frame: null, // what the drawing shows now
   tween: null, // { from, to, start }
 };
@@ -85,6 +97,7 @@ const h = (tag, props = {}, ...kids) => {
 const toScreen = (x, y) => [state.cam.ox + x * state.cam.scale, state.cam.oy - y * state.cam.scale];
 const toWorld = (px, py) => [(px - state.cam.ox) / state.cam.scale, (state.cam.oy - py) / state.cam.scale];
 const is3D = () => state.model?.dim === 3;
+const isFrame = () => !!state.model?.frame;
 
 /*
  * Space trusses are drawn as an orthographic projection: yaw about the
@@ -171,9 +184,20 @@ function addMember(a, b) {
   if (a === b) return;
   const dup = state.model.members.some((m) => (m.a === a && m.b === b) || (m.a === b && m.b === a));
   if (dup) return;
-  const last = state.model.members.at(-1);
-  const { a: _a, b: _b, ...props } = last ?? { section: "SHS89x6.4" };
-  state.model.members.push({ a, b, ...props });
+  state.model.members.push({ a, b, ...sectionProps(state.model.members.at(-1) ?? { section: isFrame() ? "SHS152x8" : "SHS89x6.4" }) });
+}
+
+/** The section of a member without its ends, loads or hinges (what "same section as" means). */
+function sectionProps(m) {
+  if (m.section) return { section: m.section, ...(m.group !== undefined ? { group: m.group } : {}) };
+  return { material: m.material, area: m.area };
+}
+
+/** Frames: add a uniform load (kN/m, global) to a member in the active case. */
+function addMemberLoad(i, wx, wy) {
+  const m = state.model.members[i];
+  const cur = m.loads?.[state.activeCase] ?? [0, 0];
+  (m.loads ??= {})[state.activeCase] = [cur[0] + wx, cur[1] + wy];
 }
 
 function deleteSelection() {
@@ -216,10 +240,12 @@ function addJointNear(i) {
 /** Sheet margins that keep the drawing clear of the view bar, revision block, legend and title block. */
 function sheetPads(r) {
   const small = Math.min(r.width, r.height) < 500;
+  // Frames need room beside the members for diagrams and distributed-load arrows.
+  const extra = isFrame() ? (small ? 26 : 50) : 0;
   return {
-    padX: small ? 34 : 120,
-    padTop: small ? 104 : 150,
-    padBottom: small ? 84 : r.width > 760 ? 160 : 190,
+    padX: (small ? 34 : 120) + extra,
+    padTop: (small ? 104 : 150) + extra / 2,
+    padBottom: (small ? 84 : r.width > 760 ? 160 : 190) + extra / 2,
   };
 }
 
@@ -324,6 +350,64 @@ function appliedLoads(factors) {
   });
 }
 
+/** Applied member loads (kN/m, global, no self-weight) for a set of case factors: frames only. */
+function appliedMemberLoads(factors) {
+  return state.model.members.map((m) => {
+    const out = [0, 0];
+    for (const [id, f] of Object.entries(factors)) {
+      const w = m.loads?.[id];
+      if (w) for (let k = 0; k < 2; k++) out[k] += f * (w[k] ?? 0);
+    }
+    return out;
+  });
+}
+
+const DIAGRAM_FN = { M: momentAt, V: shearAt, N: axialAt };
+
+/**
+ * Frames: the internal-force diagram, distributed loads and curved deflected
+ * shape for a frame (the drawing state). In the envelope the diagram is the
+ * max and min over every ultimate combination at each point.
+ */
+function frameExtras(frame, viewRes, deformRes) {
+  const { model, analysis: a, view } = state;
+  const props = a.props;
+  const factors = view.type === "combo" ? viewRes?.factors ?? {} : { [view.type === "case" ? view.id : state.activeCase]: 1 };
+  frame.memberLoads = appliedMemberLoads(factors);
+  const q = state.diagram;
+  frame.diagramKind = q;
+  if (q !== "off") {
+    const fn = DIAGRAM_FN[q];
+    const S = DIAGRAM_SAMPLES;
+    const sample = (m, L) => Array.from({ length: S + 1 }, (_, k) => fn(m, (L * k) / S));
+    if (view.type === "env") {
+      const uls = a.combos.filter((c) => c.type === "ULS");
+      if (uls.length) {
+        frame.diagram = props.map((p, i) => {
+          const hi = new Array(S + 1).fill(-Infinity);
+          const lo = new Array(S + 1).fill(Infinity);
+          for (const cb of uls) sample(cb.members[i], p.L).forEach((v, k) => {
+            hi[k] = Math.max(hi[k], v);
+            lo[k] = Math.min(lo[k], v);
+          });
+          // An envelope that never changes sign is one curve; otherwise both.
+          return lo.every((v, k) => Math.abs(v - hi[k]) < 1e-9) ? [hi] : [hi.map((v) => Math.max(v, 0)), lo.map((v) => Math.min(v, 0))];
+        });
+      }
+    } else if (viewRes) {
+      frame.diagram = props.map((p, i) => [sample(viewRes.members[i], p.L)]);
+    }
+    if (frame.diagram) frame.diagramMax = Math.max(1e-9, ...frame.diagram.flat(2).map(Math.abs));
+  }
+  if (deformRes && frame.deformed) {
+    const k = frame.deformScale;
+    frame.curves = props.map((p, i) => {
+      const A = model.nodes[model.members[i].a];
+      return deflectedPoints(deformRes.members[i], p, 16).map((pt) => [A.x + p.c * pt.x + pt.dx * k, A.y + p.s * pt.x + pt.dy * k]);
+    });
+  }
+}
+
 function viewResult() {
   const a = state.analysis;
   if (!a?.ok) return null;
@@ -373,6 +457,19 @@ function computeFrame() {
     });
     frame.reactions = res.reactions;
   }
+  if (isFrame()) {
+    // Diagrams carry the forces in a frame: members are drawn in ink, a touch
+    // heavier where the utilisation is high in the envelope.
+    members.forEach((m, i) => {
+      m.cls = "f";
+      if (view.type === "env") m.w = 2.2 + 2.6 * Math.min(a.envelope.members[i].util, 1.2) / 1.2;
+      else {
+        m.w = 2.6;
+        m.label = null;
+      }
+    });
+    frame.widthNote = view.type === "env" ? "utilisation" : null;
+  }
   if (res && res.maxDisplacement > 1e-12) {
     const ext = (k) => {
       const v = model.nodes.map((n) => n[k] ?? 0);
@@ -386,6 +483,7 @@ function computeFrame() {
       return is3D() ? [n.x + u.dx * s, n.y + u.dy * s, n.z + u.dz * s] : [n.x + u.dx * s, n.y + u.dy * s];
     });
   }
+  if (isFrame()) frameExtras(frame, view.type === "env" ? null : res, res);
   return frame;
 }
 
@@ -401,7 +499,28 @@ function blendFrames(from, to, t) {
     const base = from.deformed ?? state.model.nodes.map((n) => (is3D() ? [n.x, n.y, n.z] : [n.x, n.y]));
     if (base.length === to.deformed.length) deformed = to.deformed.map((p, i) => p.map((v, k) => lerp(base[i][k], v, t)));
   }
-  return { ...to, members, deformed };
+  let { diagram, diagramMax, curves } = to;
+  if (to.diagram && from.diagram && from.diagramKind === to.diagramKind && from.diagram.length === to.diagram.length) {
+    diagram = to.diagram.map((series, i) => series.map((vals, k) => {
+      const f = from.diagram[i][k] ?? from.diagram[i][0];
+      return vals.map((v, j) => lerp(f[j], v, t));
+    }));
+    diagramMax = lerp(from.diagramMax, to.diagramMax, t);
+  } else if (to.diagram && !from.diagram) {
+    diagram = to.diagram.map((series) => series.map((vals) => vals.map((v) => v * t)));
+  }
+  if (to.curves) {
+    const base = from.curves?.length === to.curves.length ? from.curves : null;
+    curves = to.curves.map((pts, i) => {
+      const b = base?.[i];
+      if (b) return pts.map((p, j) => [lerp(b[j][0], p[0], t), lerp(b[j][1], p[1], t)]);
+      // From the straight member.
+      const n = pts.length - 1;
+      const A = state.model.nodes[state.model.members[i].a], B = state.model.nodes[state.model.members[i].b];
+      return pts.map((p, j) => [lerp(A.x + ((B.x - A.x) * j) / n, p[0], t), lerp(A.y + ((B.y - A.y) * j) / n, p[1], t)]);
+    });
+  }
+  return { ...to, members, deformed, diagram, diagramMax, curves };
 }
 
 function morphTo(next) {
@@ -486,7 +605,8 @@ function drawDimensions(g) {
   if (y1 - y0 > 1e-6) {
     const left = nodes.filter((n) => n.x <= x0 + 1e-6);
     const [lx] = toScreen(x0, 0);
-    const x = lx - (left.some((n) => n.support !== "none") ? 58 : 40);
+    // Frames leave room for wind arrows and diagrams on the left column.
+    const x = lx - (left.some((n) => n.support !== "none") ? 58 : 40) - (isFrame() ? 54 : 0);
     const [, top] = toScreen(0, y1);
     el("line", { x1: x, y1: top, x2: x, y2: base, class: "dim" }, g);
     for (const y of [top, base]) {
@@ -551,9 +671,17 @@ function arrow(g, x1, y1, x2, y2, cls) {
   el("polygon", { points: p.map((q) => q.join(",")).join(" "), class: `${cls}-head` }, g);
 }
 
-function drawSupport(g, px, py, type) {
+function drawSupport(g, px, py, type, angle = 0) {
   if (type === "none") return;
   const s = 11;
+  if (type === "fixed") {
+    // Built-in end: a heavy line right at the joint, hatched on the far side
+    // from the member (a base under a column, a wall behind a beam).
+    const w = el("g", angle ? { transform: `rotate(${angle.toFixed(1)} ${px} ${py})` } : {}, g);
+    el("line", { x1: px - s - 7, y1: py, x2: px + s + 7, y2: py, class: "support fixed" }, w);
+    for (let i = -s - 5; i <= s + 7; i += 5) el("line", { x1: px + i, y1: py + 1, x2: px + i - 5, y2: py + 7, class: "support-hatch" }, w);
+    return;
+  }
   const grp = el("g", type === "rollerX" ? { transform: `rotate(90 ${px} ${py})` } : {}, g);
   el("polygon", { points: `${px},${py} ${px - s},${py + s * 1.5} ${px + s},${py + s * 1.5}`, class: "support" }, grp);
   let base = py + s * 1.5;
@@ -614,6 +742,114 @@ function drawTriad(g, hgt) {
   el("circle", { cx: ox, cy: oy, r: 2, class: "triad-dot" }, g);
 }
 
+/**
+ * Frames: the internal-force diagram along each member, drawn the way a
+ * structural drawing does: moment on the tension face, shear and axial force
+ * with positive values on the member's local +y side, ordinates hatched.
+ */
+function drawDiagrams(g, frame, P, width) {
+  const { model } = state;
+  const kind = frame.diagramKind;
+  const k = Math.min(DIAGRAM_PX, 0.09 * width) / frame.diagramMax;
+  const S = DIAGRAM_SAMPLES;
+  const showLabels = model.members.length <= 30;
+  const labels = [];
+  model.members.forEach((m, i) => {
+    const [ax, ay] = P[m.a];
+    const [bx, by] = P[m.b];
+    const len = Math.hypot(bx - ax, by - ay);
+    if (len < 4) return;
+    const [tx, ty] = [(bx - ax) / len, (by - ay) / len];
+    // Screen normal of local +y (anticlockwise from the member in model space) is (ty, −tx).
+    const sign = kind === "M" ? -1 : 1;
+    const [nx, ny] = [ty * sign, -tx * sign];
+    for (const vals of frame.diagram[i]) {
+      if (vals.every((v) => Math.abs(v) < frame.diagramMax * 1e-4)) continue;
+      const pts = vals.map((v, j) => {
+        const f = j / S;
+        return [ax + tx * len * f + nx * v * k, ay + ty * len * f + ny * v * k];
+      });
+      const d = `M${ax.toFixed(1)} ${ay.toFixed(1)}L${pts.map((p) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join("L")}L${bx.toFixed(1)} ${by.toFixed(1)}Z`;
+      const cls = kind === "N" ? (vals.reduce((s, v) => s + v, 0) >= 0 ? " t" : " c") : "";
+      el("path", { d, class: `dia-fill${cls}` }, g);
+      for (let j = 2; j < S; j += 2) {
+        if (Math.abs(vals[j]) * k < 3) continue;
+        el("line", { x1: ax + tx * len * (j / S), y1: ay + ty * len * (j / S), x2: pts[j][0], y2: pts[j][1], class: `dia-ord${cls}` }, g);
+      }
+      el("polyline", { points: pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" "), class: `dia-line${cls}` }, g);
+      if (!showLabels || len < 60) continue;
+      // Label the ends and an interior extreme that stands clear of both.
+      const absMax = Math.max(...vals.map(Math.abs));
+      const picks = new Set();
+      let jm = 0;
+      vals.forEach((v, j) => { if (Math.abs(v) > Math.abs(vals[jm])) jm = j; });
+      if (jm > 0 && jm < S && Math.abs(vals[jm]) > 1.03 * Math.max(Math.abs(vals[0]), Math.abs(vals[S]))) picks.add(jm);
+      // End values at a support that shows its moment reaction are already labelled there.
+      const reacted = (node) => frame.reactions.some((r) => r.node === node && Math.abs(r.mz ?? 0) > 1e-6);
+      for (const j of [0, S]) {
+        if (reacted(j === 0 ? m.a : m.b)) continue;
+        if (Math.abs(vals[j]) > (width < 600 ? 0.5 : 0.08) * frame.diagramMax && Math.abs(vals[j]) > 0.2 * absMax) picks.add(j);
+      }
+      for (const j of picks) {
+        const v = vals[j];
+        const side = Math.sign(v) || 1;
+        const off = Math.abs(v) * k + 11;
+        const [lx, ly] = [ax + tx * len * (j / S) + nx * side * off, ay + ty * len * (j / S) + ny * side * off];
+        // Keep labels inside the sheet border.
+        labels.push({ x: Math.min(Math.max(lx, 44), width - 44), y: ly + 3.5, text: fmt(v, 1) });
+      }
+    }
+  });
+  // Drop labels that would sit on top of one already placed.
+  const placed = [];
+  for (const l of labels) {
+    if (placed.some((p) => Math.abs(p.x - l.x) < 34 && Math.abs(p.y - l.y) < 12)) continue;
+    placed.push(l);
+    el("text", { x: l.x, y: l.y, "text-anchor": "middle", class: "dia-label" }, g).textContent = l.text;
+  }
+}
+
+/** Frames: open circles just inside member ends that are released (pinned). */
+function drawHinges(g, P) {
+  state.model.members.forEach((m) => {
+    if (!m.ra && !m.rb) return;
+    const [ax, ay] = P[m.a];
+    const [bx, by] = P[m.b];
+    const len = Math.hypot(bx - ax, by - ay);
+    if (len < 24) return;
+    const [tx, ty] = [(bx - ax) / len, (by - ay) / len];
+    if (m.ra) el("circle", { cx: ax + tx * 10, cy: ay + ty * 10, r: 4, class: "hinge" }, g);
+    if (m.rb) el("circle", { cx: bx - tx * 10, cy: by - ty * 10, r: 4, class: "hinge" }, g);
+  });
+}
+
+/** Frames: uniform member loads as a row of arrows bearing on the member, tails joined. */
+function drawMemberLoads(g, loads, P) {
+  state.model.members.forEach((m, i) => {
+    const [wx, wy] = loads[i];
+    const w = Math.hypot(wx, wy);
+    if (w < 1e-9) return;
+    const [ax, ay] = P[m.a];
+    const [bx, by] = P[m.b];
+    const len = Math.hypot(bx - ax, by - ay);
+    if (len < 20) return;
+    const [ux, uy] = [wx / w, -wy / w]; // screen direction of the load
+    const L = 24, gap = 5;
+    const n = Math.max(2, Math.min(14, Math.round(len / 26)));
+    const tails = [];
+    for (let j = 0; j <= n; j++) {
+      const f = 0.04 + (0.92 * j) / n;
+      const [hx, hy] = [ax + (bx - ax) * f - ux * gap, ay + (by - ay) * f - uy * gap];
+      const [sx, sy] = [hx - ux * L, hy - uy * L];
+      tails.push([sx, sy]);
+      arrow(g, sx, sy, hx, hy, "load udl");
+    }
+    el("line", { x1: tails[0][0], y1: tails[0][1], x2: tails.at(-1)[0], y2: tails.at(-1)[1], class: "load udl" }, g);
+    const mid = tails[Math.floor(tails.length / 2)];
+    el("text", { x: mid[0] - ux * 9, y: mid[1] - uy * 9 + 3.5, "text-anchor": Math.abs(ux) > 0.7 ? (ux > 0 ? "end" : "start") : "middle", class: "load-label" }, g).textContent = `${fmt(w, 1)} kN/m`;
+  });
+}
+
 /** Small letters beside a space-truss support saying which axes it holds. */
 const SUPPORT_TAG = { rollerX: "x", rollerZ: "z", guideX: "↔x", guideZ: "↔z" };
 
@@ -638,17 +874,21 @@ function render(frame = state.frame) {
   // Depth cue: nearer members are darker and a touch heavier.
   const near = (d) => (space && dMax - dMin > 1e-9 ? (d - dMin) / (dMax - dMin) : 1);
 
-  // deformed shape
+  // deformed shape (curved members in a frame)
   if (state.showDeformed && frame.deformed) {
     const g = el("g", { class: "deformed-layer" }, svg);
     const D = frame.deformed.map(projectArr);
-    model.members.forEach((m) => {
-      el("line", { x1: D[m.a][0], y1: D[m.a][1], x2: D[m.b][0], y2: D[m.b][1], class: "deformed" }, g);
+    model.members.forEach((m, i) => {
+      const c = frame.curves?.[i];
+      if (c) el("polyline", { points: c.map((p) => toScreen(p[0], p[1]).map((v) => v.toFixed(1)).join(",")).join(" "), class: "deformed" }, g);
+      else el("line", { x1: D[m.a][0], y1: D[m.a][1], x2: D[m.b][0], y2: D[m.b][1], class: "deformed" }, g);
     });
   }
+  if (frame.diagram) drawDiagrams(el("g", { class: `dia dia-${frame.diagramKind}` }, svg), frame, P, r.width);
   const ds = frame.deformScale;
   $("deformScale").textContent = ds >= 10 ? Math.round(ds).toLocaleString() : ds.toFixed(1);
-  $("widthNote").textContent = frame.widthNote;
+  $("widthNote").textContent = frame.widthNote ?? "";
+  $("widthNote").closest(".wnote").style.display = frame.widthNote ? "" : "none";
 
   // members, far to near
   const gm = el("g", {}, svg);
@@ -675,6 +915,8 @@ function render(frame = state.frame) {
     }
   }
 
+  if (isFrame()) drawHinges(el("g", { class: "hinges" }, svg), P);
+
   // ghost member while drawing
   if (state.tool === "member" && state.pending !== null && state.hover) {
     const [x1, y1] = P[state.pending];
@@ -696,6 +938,15 @@ function render(frame = state.frame) {
         const tag = SUPPORT_TAG[n.support];
         if (tag) el("text", { x: px + 16, y: py + 22, class: "support-tag" }, gs).textContent = tag;
       }
+    } else if (n.support === "fixed") {
+      // Turn the symbol so the member leaves it square: "up" in the symbol points along the member.
+      const m = model.members.find((mm) => mm.a === i || mm.b === i);
+      let angle = 0;
+      if (m) {
+        const [ox, oy] = P[m.a === i ? m.b : m.a];
+        angle = (Math.atan2(oy - py, ox - px) * 180) / Math.PI + 90;
+      }
+      drawSupport(gs, px, py, "fixed", angle);
     } else drawSupport(gs, px, py, n.support);
     const f = frame.loads?.[i] ?? [0, 0, 0];
     const mag = Math.hypot(...f);
@@ -715,9 +966,26 @@ function render(frame = state.frame) {
     if (nodeLabels || sel) el("text", { x: px + 8, y: py - 7, class: "node-label" }, gn).textContent = i + 1;
   });
 
+  if (frame.memberLoads) drawMemberLoads(gl, frame.memberLoads, P);
+
   frame.reactions.forEach((rx) => {
     const n = model.nodes[rx.node];
     const [px, py] = P[rx.node];
+    if (Math.abs(rx.mz ?? 0) > 1e-6) {
+      // Moment reaction: an arc round the base, anticlockwise when positive.
+      const ccw = rx.mz > 0;
+      const R = 19, a0 = ccw ? -20 : 200, a1 = ccw ? 200 : -20;
+      const pt = (deg) => [px + R * Math.cos((deg * Math.PI) / 180), py + 4 - R * Math.sin((deg * Math.PI) / 180)];
+      const [sx, sy] = pt(a0), [ex, ey] = pt(a1);
+      el("path", { d: `M${sx.toFixed(1)} ${sy.toFixed(1)} A${R} ${R} 0 1 ${ccw ? 0 : 1} ${ex.toFixed(1)} ${ey.toFixed(1)}`, class: "reaction" }, gl);
+      // Head tangent to the arc at its end, pointing the way it turns.
+      const tang = ((a1 + (ccw ? 90 : -90)) * Math.PI) / 180;
+      const [tx, ty] = [Math.cos(tang), -Math.sin(tang)];
+      const hs = 6;
+      el("polygon", { points: [[ex + tx * 1, ey + ty * 1], [ex - tx * hs - ty * hs * 0.45, ey - ty * hs + tx * hs * 0.45], [ex - tx * hs + ty * hs * 0.45, ey - ty * hs - tx * hs * 0.45]].map((q) => q.join(",")).join(" "), class: "reaction-head" }, gl);
+      const right = px + 120 < svg.getBoundingClientRect().width;
+      el("text", { x: px + (right ? R + 8 : -R - 8), y: py - R + 2, "text-anchor": right ? "start" : "end", class: "reaction-label" }, gl).textContent = `${fmt(Math.abs(rx.mz), 1)} kN·m`;
+    }
     if (space) {
       const v = [rx.rx, rx.ry, rx.rz ?? 0];
       const mag = Math.hypot(...v);
@@ -833,7 +1101,7 @@ function renderPanel() {
       : `All members pass ${uls} ULS combination${uls === 1 ? "" : "s"} · ${det.label.toLowerCase()}`;
   }
 
-  const rows = [["Joints / members", `${det.joints} / ${det.members}`], [`m + r − ${det.dim}j`, det.degree]];
+  const rows = [["Joints / members", `${det.joints} / ${det.members}`], [det.frame ? "3m + r − 3j − c" : `m + r − ${det.dim}j`, det.degree]];
   if (a.ok) {
     const env = a.envelope;
     const g = env.governing;
@@ -844,7 +1112,17 @@ function renderPanel() {
       );
     } else {
       const res = viewResult();
-      if (res) {
+      if (res && a.frame) {
+        const peaks = res.members.map((m, i) => peakMoment(m, a.props[i].L).M);
+        const shears = res.members.map((m, i) => Math.max(Math.abs(shearAt(m, 0)), Math.abs(shearAt(m, a.props[i].L))));
+        const iM = peaks.reduce((b, v, i) => (Math.abs(v) > Math.abs(peaks[b]) ? i : b), 0);
+        rows.unshift(
+          ["Max moment", `${fmt(peaks[iM], 1)} kN·m · #${iM + 1}`],
+          ["Max shear", `${fmt(Math.max(...shears), 1)} kN`],
+          ["Axial range", `${fmt(Math.min(0, ...res.forces), 1)} to ${fmt(Math.max(0, ...res.forces), 1)} kN`],
+          ["Max deflection", `${fmt(res.maxDisplacement * 1000, 2)} mm`],
+        );
+      } else if (res) {
         const maxT = Math.max(0, ...res.forces);
         const maxC = Math.min(0, ...res.forces);
         rows.unshift(
@@ -944,6 +1222,7 @@ function addCase(kind) {
 function deleteCase(id) {
   state.model.cases = state.model.cases.filter((c) => c.id !== id);
   for (const n of state.model.nodes) delete n.loads[id];
+  for (const m of state.model.members) if (m.loads) delete m.loads[id];
   state.activeCase = state.model.cases[0].id;
   state.view = { type: "env" };
   update();
@@ -992,6 +1271,8 @@ function renderMemberTable() {
   const { analysis: a, model } = state;
   const res = viewResult();
   $("nHead").textContent = state.view.type === "env" ? "N gov" : "N";
+  const frame = a.ok && a.frame;
+  $("mCol").hidden = !frame;
   const tbody = $("members").querySelector("tbody");
   tbody.replaceChildren(
     ...model.members.map((m, i) => {
@@ -1007,6 +1288,7 @@ function renderMemberTable() {
         h("td", { text: `${i + 1}` }),
         h("td", { class: "sec", text: sec.short }),
         h("td", { class: cls, text: N === null ? "–" : fmt(N, 1) }),
+        frame ? h("td", { text: fmt(res ? peakMoment(res.members[i], env.length).M : env.maxM, 1) }) : null,
         h("td", { class: env && !env.ok ? "bad" : "" }, env ? h("span", { class: "ucell" }, utilBar(env.util, env.ok), fmtUtil(env.util)) : "–"),
       );
       return tr;
@@ -1020,7 +1302,7 @@ function renderReactions() {
   let rows = [];
   if (a.ok) {
     const res = viewResult();
-    if (res) rows = res.reactions.map((r) => [r.node, r.rx, r.ry, r.rz, ""]);
+    if (res) rows = res.reactions.map((r) => [r.node, r.rx, r.ry, r.rz ?? r.mz, ""]);
     else {
       // Envelope: for each support, the ULS combination with the largest resultant.
       const uls = a.combos.filter((c) => c.type === "ULS");
@@ -1028,7 +1310,7 @@ function renderReactions() {
         let best = null;
         for (const c of uls) {
           const r = c.reactions[k];
-          if (!best || Math.hypot(r.rx, r.ry, r.rz ?? 0) > Math.hypot(best[1], best[2], best[3] ?? 0)) best = [r.node, r.rx, r.ry, r.rz, c.id];
+          if (!best || Math.hypot(r.rx, r.ry, r.rz ?? 0) > Math.hypot(best[1], best[2], best[3] ?? 0)) best = [r.node, r.rx, r.ry, r.rz ?? r.mz, c.id];
         }
         return best;
       });
@@ -1036,13 +1318,15 @@ function renderReactions() {
   }
   $("rHead").textContent = state.view.type === "env" ? "Combo" : "";
   const space = is3D();
-  $("rzHead").hidden = !space;
+  const third = space || isFrame();
+  $("rzHead").hidden = !third;
+  $("rzHead").innerHTML = space ? '<abbr title="Reaction along z">Rz</abbr> (kN)' : '<abbr title="Moment reaction, anticlockwise positive">Mz</abbr> (kN·m)';
   $("rxAbbr").title = space ? "Reaction along x" : "Horizontal reaction";
   rbody.replaceChildren(
     ...rows.map(([node, rx, ry, rz, combo]) =>
       h("tr", { onclick: () => select({ type: "node", index: node }) },
         h("td", { text: `${node + 1}` }), h("td", { text: fmt(rx, 2) }), h("td", { text: fmt(ry, 2) }),
-        space ? h("td", { text: fmt(rz, 2) }) : null,
+        third ? h("td", { text: fmt(rz ?? 0, 2) }) : null,
         h("td", { class: "mute", text: combo }))
     )
   );
@@ -1085,9 +1369,54 @@ function sectionSelect(m, onChange) {
   return s;
 }
 
+/** Frames: the S16 beam-column check for the governing combination, numbers substituted. */
+function frameCalcSheet(i) {
+  const a = state.analysis;
+  const env = a.envelope.members[i];
+  const s = env.section;
+  const L = env.length;
+  const k = env.check;
+  const d = env.demand;
+  const f = flexure(s);
+  const cb = env.utilCombo ? comboById(env.utilCombo) : null;
+  const rows = [["Combo", cb ? cb.label : "no ULS combination", cb ? cb.id : "–"]];
+  const comp = d.N < -1e-9;
+  if (comp) rows.push(["Cf", "largest compression on the member", `${fmt(-d.N, 1)} kN`]);
+  else if (d.N > 1e-9) rows.push(["Tf", "largest tension on the member", `${fmt(d.N, 1)} kN`]);
+  rows.push(
+    ["Mf", "largest |M| along the span", `${fmt(Math.abs(d.M), 1)} kN·m`],
+    ["Mr", `φ${f.cls <= 2 ? "Z" : "S"}Fy, class ${f.cls}, no LTB (closed)`, `${fmt(k.Mr, 1)} kN·m`],
+  );
+  if (comp) {
+    rows.push(
+      ["Cr", `λ = ${fmt(k.lambda, 3)}, K = 1 · at λ = 0`, `${fmt(k.Cr, 0)} · ${fmt(k.Cr0, 0)} kN`],
+      ["U1", `ω1 ${fmt(k.omega1, 2)} / (1 − Cf/Ce), Ce ${fmt(k.Ce, 0)} kN`, Number.isFinite(k.U1) ? fmt(k.U1, 3) : "∞", !Number.isFinite(k.U1)],
+      ["(a)", "Cf/Cr₀ + U1·Mf/Mr, U1 ≥ 1", fmtUtil(k.parts.section), k.parts.section > 1],
+      ["(b)", "Cf/Cr + U1·Mf/Mr, S16 13.8", fmtUtil(k.parts.member), k.parts.member > 1],
+    );
+  } else {
+    rows.push(["Tr", "φAFy", `${fmt(k.Tr, 0)} kN`], ["", "Tf/Tr + Mf/Mr, S16 13.9", fmtUtil(k.parts.section), k.parts.section > 1]);
+  }
+  rows.push(["Vf/Vr", `${fmt(d.V, 1)} / ${fmt(k.Vr, 0)} kN, S16 13.4`, fmtUtil(k.shear), k.shear > 1]);
+  const slender = (L * 1000) / s.r;
+  const lim = comp ? SLENDERNESS_LIMIT.compression : SLENDERNESS_LIMIT.tension;
+  rows.push([comp ? "KL/r" : "L/r", `≤ ${lim}, S16 10.4.2`, `${fmt(slender, 0)} ${slender <= lim ? "✓" : "✗"}`, slender > lim]);
+  const box = h("div", { class: "calc", role: "group", "aria-label": `Beam-column check for member ${i + 1}` },
+    h("div", { class: "calc-head" },
+      h("strong", { text: `${s.label}${s.grade ? ` · ${s.grade}` : ""}` }),
+      h("span", { text: `${fmt(s.mass, 1)} kg/m` }),
+      h("span", { class: "props", text: `A ${fmt(s.A, 0)} mm² · I ${fmt(s.I / 1e6, 1)}×10⁶ mm⁴ · Z ${fmt(f.Z / 1e3, 0)}×10³ mm³ · L ${fmt(L, 2)} m` })));
+  for (const [key, v, r, bad] of rows) {
+    box.append(h("span", { class: "ck", text: key }), h("span", { class: "cv", text: v }), h("span", { class: `cr${bad ? " bad" : ""}`, text: r }));
+  }
+  box.append(h("p", { class: "calc-note", text: "First-order analysis, braced frame (K = 1). Sway frames also need second-order effects (S16 8.4), which this check does not add." }));
+  return box;
+}
+
 /** A short hand-calc sheet for one member: the S16 equations with numbers substituted. */
 function calcSheet(i) {
   const a = state.analysis;
+  if (a.frame) return frameCalcSheet(i);
   const env = a.envelope.members[i];
   const s = env.section;
   const L = env.length;
@@ -1194,6 +1523,32 @@ function renderInspector() {
         update();
       }));
     }
+    if (isFrame()) {
+      const hinge = (end, label) => {
+        const id = `hinge-${end}`;
+        const box = h("input", { type: "checkbox", id, checked: !!m[end] });
+        box.addEventListener("change", () => {
+          if (box.checked) m[end] = true;
+          else delete m[end];
+          update();
+        });
+        return h("label", { class: "check", for: id }, box, label);
+      };
+      body.append(h("div", { class: "hinges-row", role: "group", "aria-label": "Moment releases" },
+        hinge("ra", ` Hinge at joint ${m.a + 1}`), hinge("rb", ` Hinge at joint ${m.b + 1}`)));
+      const id = state.activeCase;
+      const cur = () => m.loads?.[id] ?? [0, 0];
+      body.append(h("p", { class: "sub", text: `Uniform load in case ${id} · kN per metre of member` }));
+      ["x", "y"].forEach((ax, j) => {
+        field(body, `w${ax} ${id} (kN/m)`, numberInput(cur()[j], 0.5, live((v) => {
+          const next = cur().slice();
+          next[j] = v;
+          (m.loads ??= {})[id] = next;
+        })));
+      });
+      const others = Object.entries(m.loads ?? {}).filter(([k, w]) => k !== id && w.some(Boolean));
+      if (others.length) body.append(h("p", { class: "sub other", text: others.map(([k, w]) => `${k} ${w.map((v) => fmt(v, 1)).join(", ")}`).join(" · ") }));
+    }
     if (!m.section) {
       field(body, "Material", selectInput(Object.entries(MATERIALS).map(([k, v]) => [k, `${v.name} (E ${v.E} GPa)`]), m.material, live((v) => (m.material = v))));
       field(body, "Area (mm²)", numberInput(m.area, 50, live((v) => (m.area = Math.max(v, 1)))));
@@ -1204,8 +1559,9 @@ function renderInspector() {
         h("button", {
           text: "Apply section to all members",
           onclick: () => {
-            const { a: _a, b: _b, ...props } = m;
-            state.model.members = state.model.members.map((o) => ({ a: o.a, b: o.b, ...props }));
+            // Only the section: each member keeps its own ends, hinges and loads.
+            const props = sectionProps(m);
+            state.model.members = state.model.members.map(({ section: _s, material: _m, area: _a, group: _g, ...o }) => ({ ...o, ...props }));
             update();
           },
         }))
@@ -1244,7 +1600,7 @@ function setTool(tool) {
   state.tool = tool;
   state.pending = null;
   document.querySelectorAll("[data-tool]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tool === tool)));
-  $("hint").textContent = (is3D() ? HINTS_3D : HINTS)[tool];
+  $("hint").textContent = (is3D() ? HINTS_3D : isFrame() ? HINTS_FRAME : HINTS)[tool];
   render();
 }
 
@@ -1314,6 +1670,10 @@ svg.addEventListener("pointerdown", (evt) => {
       if (hitNode >= 0) {
         addLoad(hitNode, 0, -10);
         state.selection = { type: "node", index: hitNode };
+        inspectorKey = "";
+      } else if (hitMember >= 0 && isFrame()) {
+        addMemberLoad(hitMember, 0, -5);
+        state.selection = { type: "member", index: hitMember };
         inspectorKey = "";
       }
       break;
@@ -1466,6 +1826,10 @@ document.addEventListener("keydown", (evt) => {
     render();
   }
   else if (k === "[" || k === "]") stepView(k === "]" ? 1 : -1);
+  else if (k === "b" && isFrame()) {
+    const order = Object.keys(DIAGRAMS);
+    setDiagram(order[(order.indexOf(state.diagram) + 1) % order.length]);
+  }
   else if (k === "e") setView({ type: "env" });
   else if (k === "escape") {
     state.pending = null;
@@ -1522,7 +1886,8 @@ $("export").addEventListener("click", () => {
     analysis: a.ok
       ? {
           combinations: a.combos.map(({ id, type, label, rule, forces, reactions, maxDisplacement }) => ({ id, type, label, rule, memberForces: forces, reactions, maxDisplacement })),
-          envelope: a.envelope.members.map((m) => ({ member: m.index + 1, section: m.section.label, maxTension: m.maxT, maxTensionCombo: m.maxTCombo, maxCompression: m.maxC, maxCompressionCombo: m.maxCCombo, utilisation: m.util, governingCombo: m.utilCombo, mode: m.check.mode, ok: m.ok })),
+          envelope: a.envelope.members.map((m) => ({ member: m.index + 1, section: m.section.label, maxTension: m.maxT, maxTensionCombo: m.maxTCombo, maxCompression: m.maxC, maxCompressionCombo: m.maxCCombo, ...(a.frame ? { maxMoment: m.maxM, maxMomentCombo: m.maxMCombo, maxShear: m.maxV } : {}), utilisation: m.util, governingCombo: m.utilCombo, mode: m.check.mode, ok: m.ok })),
+          ...(a.frame ? { memberEndForces: { note: "local axes, forces on the member at ends a then b: N, V (kN), M (kN·m, anticlockwise)", combinations: Object.fromEntries(a.combos.map((c) => [c.id, c.members.map((m) => m.f)])) } } : {}),
           steelMassKg: a.mass,
           sizing: {
             groupedBy: state.model.groups?.length ? "role" : "section",
@@ -1578,14 +1943,32 @@ function loadModel(model) {
 /** Tools, labels and hints that differ between a plane and a space truss. */
 function syncDimUi() {
   const space = is3D();
+  const frame = isFrame();
+  document.body.classList.toggle("is-frame", frame);
+  $("diaPick").hidden = !frame;
+  renderDiaPick();
   $("orient").hidden = !space;
   document.querySelector('[data-tool="node"]').disabled = space;
   $("canvas").setAttribute("aria-label", space
     ? "Space truss drawing. Drag to orbit, Shift-drag to pan, keys 1 to 4 for iso, front, side and plan views."
+    : frame ? "Frame drawing with internal-force diagrams. Use the tools above to add joints and members; B cycles the diagram."
     : "Truss drawing. Use the tools above to add joints and members.");
   if (state.tool === "node" && space) setTool("select");
   else setTool(state.tool);
 }
+
+/* ---------- frame diagram picker ---------- */
+
+function renderDiaPick() {
+  for (const b of $("diaPick").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.dia === state.diagram));
+  $("diaUnit").textContent = DIAGRAM_UNIT[state.diagram] ?? "";
+}
+function setDiagram(kind) {
+  state.diagram = kind;
+  renderDiaPick();
+  morphTo(computeFrame());
+}
+for (const b of $("diaPick").querySelectorAll("button")) b.addEventListener("click", () => setDiagram(b.dataset.dia));
 
 /* ---------- member sizing ---------- */
 

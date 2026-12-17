@@ -48,6 +48,69 @@ Self-weight: `w = m · L · g` per member (`m` in kg/m from the section, `g =
 9.80665 m/s²`), half lumped at each end joint, in any dead case with
 "self-weight" ticked.
 
+### Plane frames
+
+A model with `frame: true` is a plane frame: members are beam-columns with
+three freedoms per joint (u, v, θ), rigidly connected unless a member end is
+released (`ra` / `rb`, drawn as an open circle). The element is the
+Euler–Bernoulli beam-column (McGuire, Gallagher and Ziemian, *Matrix
+Structural Analysis*, 2nd ed., ch. 4–5; Kassimali, *Matrix Analysis of
+Structures*, 2nd ed., ch. 6):
+
+```
+        ⎡ EA/L     0        0      −EA/L     0        0     ⎤
+        ⎢  0     12EI/L³   6EI/L²    0    −12EI/L³  6EI/L²  ⎥
+k_e  =  ⎢  0      6EI/L²   4EI/L     0     −6EI/L²  2EI/L   ⎥
+        ⎢ −EA/L    0        0       EA/L     0        0     ⎥
+        ⎢  0    −12EI/L³  −6EI/L²    0     12EI/L³ −6EI/L²  ⎥
+        ⎣  0      6EI/L²   2EI/L     0     −6EI/L²  4EI/L   ⎦
+```
+
+rotated into global axes with `T = diag(R, R)`, `R = [[c, s, 0], [−s, c, 0],
+[0, 0, 1]]`.
+
+- **Releases.** A released end rotation is removed by static condensation,
+  `k* = k_cc − k_cr k_rr⁻¹ k_rc`, which also condenses the fixed-end forces,
+  `f₀* = f₀c − k_cr k_rr⁻¹ f₀r`. After the solve the released rotation is
+  recovered from `θ_r = −k_rr⁻¹ (k_rc u_c + f₀r)`, so the deflected shape at
+  a hinge is exact. A joint where every member is released has no rotational
+  stiffness; its rotation is dropped as a freedom instead of being reported
+  as a mechanism.
+- **Supports.** pin (x, y), rollers (y or x), and **fixed** (x, y, θ).
+- **Member loads.** Uniform loads `wx, wy` in kN per metre of member length,
+  global axes, per load case; self-weight in a dead case is a uniform load
+  `m g` along each member rather than lumped at the joints. Loads become
+  local `px` and `qy`, and enter as equivalent joint loads, the negatives of
+  the fixed-end forces `[−pL/2, −qL/2, −qL²/12, −pL/2, −qL/2, +qL²/12]`.
+  Snow on a sloped rafter is given per metre of slope, i.e. the plan load
+  times cos θ (the pitched-portal preset does this).
+- **Diagrams.** From the end forces `f = k u + f₀` on the element:
+  `N(x) = −F₁ − p x` (tension +), `V(x) = F₂ + q x`, and
+  `M(x) = −M₁ + F₂ x + q x²/2`, sagging positive, which the sheet draws on
+  the tension face. The span maximum of `M` is at `x = −F₂/q` when that lies
+  on the member.
+- **Deflection.** Along a member the transverse displacement is the cubic
+  Hermite interpolation of the end displacements and rotations plus the
+  particular solution for a uniform load, `q x²(L − x)² / 24EI`; this is
+  exact for the element, so the span/360 check sees a beam's mid-span
+  deflection, not just its joints.
+- **Determinacy.** `3m + r − 3j − c`, with `c` the number of releases (plus
+  one for each joint where every member is released).
+
+Closed forms used in the tests (EI constant, uniform load `w`):
+
+| Case | Result |
+|---|---|
+| Propped cantilever | `R = 3wL/8`, `M_A = −wL²/8`, `M(5L/8) = 9wL²/128`, `δmax = wL⁴/184.6EI` |
+| Fixed–fixed beam | `M_end = −wL²/12`, `M_mid = wL²/24`, `δ = wL⁴/384EI` |
+| Simply supported | `M = wL²/8`, `δ = 5wL⁴/384EI` |
+| Fixed beam with a hinge at one end | the propped cantilever |
+| Fixed-base portal, eaves load `H`, `k = I_b h / (I_c L)` | `M_base = Hh(3k+1)/(2(6k+1))`, `M_knee = 3kHh/(2(6k+1))` |
+| Fixed-base portal, beam UDL | `M_knee = wL²/(6(k+2))`, `M_base = wL²/(12(k+2))` |
+
+The portal formulas neglect axial shortening, so those tests use stocky
+members and a 0.5 % tolerance; the others agree to 1e-6.
+
 ## Load combinations
 
 NBCC 2020, Table 4.1.3.2.-A (the same table is in the Ontario Building Code
@@ -81,6 +144,35 @@ non-dead case; the summary reports the largest joint deflection as
 - Local buckling (Table 1): every library section is at most Class 3 in
   axial compression: `(b − 4t)/t ≤ 670/√Fy` for square HSS walls and
   `D/t ≤ 23 000/Fy` for round HSS. A test enforces this.
+
+### Frames: bending, shear and combined forces
+
+- Flexure (13.5): `Mr = φ Z Fy` for Class 1 and 2, `φ S Fy` for Class 3,
+  with the class from S16-19 Table 2 in flexure: square HSS flanges
+  `(b − 4t)/t ≤ 420, 525, 840 /√Fy`; round HSS `D/t ≤ 13 000, 18 000,
+  66 000 /Fy`. Square and round tubes are closed, so lateral-torsional
+  buckling (13.6) does not reduce `Mr`. `Z` is twice the first moment of
+  half the section, computed from the same rounded-corner geometry as `A`
+  and `I`; round sections use `Z = (D³ − d³)/6`.
+- Shear (13.4.1.1): `Vr = φ Aw 0.66 Fy`, `Aw = 2 (b − 4t) t` for square HSS,
+  `A/2` for round sections.
+- Axial compression and bending (13.8), per ultimate combination with the
+  largest `|M|` on the member, the largest compression and the end-moment
+  ratio `κ` (positive in double curvature):
+  - (a) cross-sectional strength: `Cf/Cr₀ + U1 Mf/Mr ≤ 1`, `Cr₀` at `λ = 0`,
+    `U1 ≥ 1.0`;
+  - (b) overall member strength: `Cf/Cr + U1 Mf/Mr ≤ 1`, `K = 1`;
+  - `U1 = ω1 / (1 − Cf/Ce)`, `Ce = π²EI/L²`, `ω1 = 1.0` with load on the
+    span, otherwise `0.6 − 0.4κ ≥ 0.4`;
+  - the moment term has coefficient 1.0: the 0.85 reduction in 13.8.2 is for
+    Class 1 and 2 I-shapes only.
+- Axial tension and bending (13.9 a): `Tf/Tr + Mf/Mr ≤ 1`.
+
+The analysis is first order with `K = 1`, which is right for a braced frame.
+A frame that relies on its own bending for sway stability (the portal
+presets) also needs second-order effects (S16 8.4: notional loads with
+`U2` amplification or a P-Δ analysis). Truss Lab does not add these yet and
+says so in the calculation sheet; it is on the roadmap backlog.
 
 Not checked: net-section fracture and block shear (they depend on the
 connection), connection design, and eccentricity at the joints.
@@ -155,5 +247,8 @@ equilibrium, member sizing against hand-sized tension and compression
 members, local minimality of every sized preset, a shallow truss sized by
 deflection, role detection on the Pratt, Fink, space roof and tower, group
 families and locks, the tripod and tetrahedron closed forms, a plane truss
-re-solved in 3D, tower overturning equilibrium, and the revision log (undo, redo and its plain-language edit
+re-solved in 3D, tower overturning equilibrium, the frame closed forms
+above, frame equilibrium with sloped members, member loads and
+self-weight, hinged joints and mechanisms, a hand-calculated S16
+beam-column check, plastic moduli, sizing a frame, and the revision log (undo, redo and its plain-language edit
 descriptions).

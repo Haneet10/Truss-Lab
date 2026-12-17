@@ -1,5 +1,5 @@
 import { analyse, dimOf, dispLength } from "./solver.js";
-import { SECTIONS, SLENDERNESS_LIMIT, checkMember, isNonSlender } from "./sections.js";
+import { SECTIONS, SLENDERNESS_LIMIT, checkMember, checkBeamColumn, isNonSlender } from "./sections.js";
 
 /**
  * Member sizing: pick the lightest library section for each member group that
@@ -105,6 +105,10 @@ export function liveDeflection(model, a, ratio = DEFLECTION_RATIO) {
       const v = dispLength(u);
       if (v > worst.value) worst = { value: v, caseId: c.id, node: n };
     });
+    // Frames also deflect between joints (a beam's mid-span).
+    a.cases[c.id].memberDefl?.forEach((v, m) => {
+      if (v > worst.value) worst = { value: v, caseId: c.id, node: null, member: m };
+    });
   }
   return { ...worst, span, limit, ratio, ok: span <= 0 || worst.value <= limit + 1e-12 };
 }
@@ -114,8 +118,12 @@ function groupPasses(s, members, env) {
   for (const i of members) {
     const e = env[i];
     const L = e.length;
-    if (e.maxT > 1e-9 && checkMember(s, L, e.maxT).util > 1 + 1e-9) return false;
-    if (e.maxC < -1e-9 && checkMember(s, L, e.maxC).util > 1 + 1e-9) return false;
+    // Frames: every ultimate combination's N, M and V together (S16 13.8, 13.9).
+    // The force split changes with the sections, which the outer iteration handles.
+    if (e.demands) {
+      if (e.demands.some((d) => checkBeamColumn(s, L, d).util > 1 + 1e-9)) return false;
+    } else if (e.maxT > 1e-9 && checkMember(s, L, e.maxT).util > 1 + 1e-9) return false;
+    else if (e.maxC < -1e-9 && checkMember(s, L, e.maxC).util > 1 + 1e-9) return false;
     const slender = (L * 1000) / s.r;
     if (slender > (e.maxC < -1e-9 ? SLENDERNESS_LIMIT.compression : SLENDERNESS_LIMIT.tension)) return false;
   }
@@ -200,7 +208,10 @@ export function sizeMembers(model, { deflection = true, ratio = DEFLECTION_RATIO
         let best = null;
         groups.forEach((g, k) => {
           const i = lists[k].findIndex((s) => s.key === keys[k]);
-          const up = lists[k][i + 1];
+          // A truss stiffens with area, which grows with mass; a frame bends, so
+          // skip heavier sections that are not also stiffer in bending.
+          const cur = SECTIONS[keys[k]];
+          const up = model.frame ? lists[k].slice(i + 1).find((s) => s.I > cur.I * (1 + 1e-9)) : lists[k][i + 1];
           if (!up) return;
           const trial = keys.slice();
           trial[k] = up.key;

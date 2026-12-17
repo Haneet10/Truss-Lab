@@ -28,6 +28,13 @@ export const ROLES = {
   diagonal: { name: "Diagonals", short: "D" },
 };
 export const ROLE_ORDER = ["top", "bottom", "vertical", "diagonal"];
+/** The same roles as a frame fabricator names them. */
+export const FRAME_ROLES = {
+  top: { name: "Beams and rafters", short: "B" },
+  bottom: { name: "Lower beams", short: "LB" },
+  vertical: { name: "Columns", short: "C" },
+  diagonal: { name: "Braces", short: "BR" },
+};
 
 const SIN5 = Math.sin((5 * Math.PI) / 180);
 const COS15 = Math.cos((15 * Math.PI) / 180);
@@ -90,7 +97,8 @@ export function groupByRole(model) {
     const role = roles[i];
     let g = groups.find((x) => x.role === role);
     if (!g) {
-      g = { id: ROLES[role].short, name: ROLES[role].name, role, family: SECTIONS[m.section].shape, locked: false };
+      const names = model.frame ? FRAME_ROLES : ROLES;
+      g = { id: names[role].short, name: names[role].name, role, family: SECTIONS[m.section].shape, locked: false };
       groups.push(g);
     }
     return { ...rest, group: g.id };

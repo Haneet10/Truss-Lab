@@ -213,6 +213,75 @@ function spaceRoof() {
   return { dim: 3, nodes, members, cases };
 }
 
+/* ---------- plane frames (beam-columns, moments) ---------- */
+
+// Single-bay steel portal on fixed bases, 9 m span × 4.5 m to the eaves at
+// 6 m spacing, Waterloo. Roof dead 0.8 kPa and snow 1.6 kPa on 6 m give
+// 4.8 and 9.6 kN/m on the beam. Wind (NBCC 4.1.7, net pressures): 0.6 kPa
+// on the windward wall, 0.3 kPa suction on the leeward wall and 0.5 kPa
+// uplift on the roof, so 3.6, 1.8 and 3.0 kN/m.
+function portal() {
+  const nodes = [
+    { x: 0, y: 0, support: "fixed" },
+    { x: 0, y: 4.5 },
+    { x: 9, y: 4.5 },
+    { x: 9, y: 0, support: "fixed" },
+  ];
+  const members = [
+    { a: 0, b: 1, section: "SHS203x9.5", loads: { W1: [3.6, 0] } },
+    { a: 1, b: 2, section: "SHS254x9.5", loads: { D: [0, -4.8], S: [0, -9.6], W1: [0, 3.0] } },
+    { a: 3, b: 2, section: "SHS203x9.5", loads: { W1: [1.8, 0] } },
+  ];
+  const cases = [
+    { id: "D", kind: "D", name: "Roofing 0.8 kPa + self-weight", selfWeight: true },
+    { id: "S", kind: "S", name: "Snow 1.6 kPa" },
+    { id: "W1", kind: "W", name: "Wind from the left" },
+  ];
+  return { frame: true, nodes, members, cases };
+}
+
+// Pitched portal, 14 m span, 4 m eaves, 1:4 roof (apex 5.75 m), pinned
+// bases and rigid knees and apex. Loads per metre of rafter: dead 0.6 kPa
+// on 6 m; snow 1.6 kPa on plan, so 9.6 × cos θ per metre of slope.
+function pitchedPortal() {
+  const span = 14, eave = 4, apex = 5.75;
+  const cos = (span / 2) / Math.hypot(span / 2, apex - eave);
+  const nodes = [
+    { x: 0, y: 0, support: "pin" },
+    { x: 0, y: eave },
+    { x: span / 2, y: apex },
+    { x: span, y: eave },
+    { x: span, y: 0, support: "pin" },
+  ];
+  const rafter = { D: [0, -3.6], S: [0, -9.6 * cos], W1: [0, 2.4] };
+  const members = [
+    { a: 0, b: 1, section: "SHS305x9.5", loads: { W1: [3.6, 0] } },
+    { a: 1, b: 2, section: "SHS305x9.5", loads: rafter },
+    { a: 2, b: 3, section: "SHS305x9.5", loads: rafter },
+    { a: 4, b: 3, section: "SHS305x9.5", loads: { W1: [1.8, 0] } },
+  ];
+  const cases = [
+    { id: "D", kind: "D", name: "Roofing 0.6 kPa + self-weight", selfWeight: true },
+    { id: "S", kind: "S", name: "Snow 1.6 kPa on plan" },
+    { id: "W1", kind: "W", name: "Wind from the left" },
+  ];
+  return { frame: true, nodes, members, cases };
+}
+
+// Mezzanine beam: built into a wall at one end, on a post at the other
+// (a propped cantilever), 7 m span at 2.5 m spacing. Floor dead 2.4 kPa and
+// storage live 4.8 kPa give 6 and 12 kN/m. Closed form: R = 3wL/8 at the
+// post, wL²/8 hogging at the wall, 9wL²/128 sagging at 5L/8.
+function propped() {
+  const nodes = [{ x: 0, y: 0, support: "fixed" }, { x: 7, y: 0, support: "rollerY" }];
+  const members = [{ a: 0, b: 1, section: "SHS254x9.5", loads: { D: [0, -6], L: [0, -12] } }];
+  const cases = [
+    { id: "D", kind: "D", name: "Floor 2.4 kPa + self-weight", selfWeight: true },
+    { id: "L", kind: "L", name: "Storage 4.8 kPa" },
+  ];
+  return { frame: true, nodes, members, cases };
+}
+
 export const PRESETS = {
   pratt: { label: "Pratt bridge", title: "18 m Pratt footbridge", build: () => chordTruss(6, 3, 3, "pratt") },
   howe: { label: "Howe bridge", title: "18 m Howe footbridge", build: () => chordTruss(6, 3, 3, "howe") },
@@ -222,7 +291,11 @@ export const PRESETS = {
   tower: { label: "Transmission tower (3D)", title: "12 m lattice transmission tower", build: tower, space: true },
   spaceRoof: { label: "Space-frame roof (3D)", title: "8 m × 8 m space-frame roof", build: spaceRoof, space: true },
   tripod: { label: "Shear-leg tripod (3D)", title: "Shear-leg tripod, 20 kN hoist", build: tripod, space: true },
+  portal: { label: "Portal frame (fixed bases)", title: "9 m steel portal frame, Waterloo", build: portal, frame: true },
+  pitchedPortal: { label: "Pitched portal frame", title: "14 m pitched portal, pinned bases", build: pitchedPortal, frame: true },
+  propped: { label: "Mezzanine beam", title: "7 m mezzanine beam, propped cantilever", build: propped, frame: true },
   blank: { label: "Blank sheet", title: "Untitled truss", build: () => ({ nodes: [], members: [] }) },
+  blankFrame: { label: "Blank frame sheet", title: "Untitled frame", build: () => ({ frame: true, nodes: [], members: [] }), frame: true },
 };
 
 /** A fresh copy of a preset in the current model shape. */
@@ -230,8 +303,14 @@ export function buildPreset(key) {
   const m = PRESETS[key].build();
   return normaliseModel({
     dim: m.dim,
+    frame: m.frame,
     nodes: m.nodes.map((n) => ({ ...n, loads: { ...n.loads } })),
-    members: m.members.map((mem) => (mem.section ? { a: mem.a, b: mem.b, section: mem.section } : { a: mem.a, b: mem.b, material: "steel", area: 4000 })),
+    members: m.members.map((mem) => ({
+      ...(mem.section ? { a: mem.a, b: mem.b, section: mem.section } : { a: mem.a, b: mem.b, material: "steel", area: 4000 }),
+      ...(mem.loads ? { loads: structuredClone(mem.loads) } : {}),
+      ...(mem.ra ? { ra: true } : {}),
+      ...(mem.rb ? { rb: true } : {}),
+    })),
     title: PRESETS[key].title,
     cases: m.cases ?? [{ id: "D", kind: "D", name: "Dead", selfWeight: true }, { id: "L", kind: "L", name: "Live" }],
   });

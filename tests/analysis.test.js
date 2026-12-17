@@ -102,13 +102,15 @@ test("mechanisms and bad input are reported by analyse too", () => {
   assert.match(analyse(bad).reason, /unknown section/);
 });
 
-for (const key of Object.keys(PRESETS).filter((k) => k !== "blank")) {
+for (const key of Object.keys(PRESETS).filter((k) => !k.startsWith("blank"))) {
   test(`preset "${key}" passes every NBCC combination with CSA S16 checks`, () => {
     const model = buildPreset(key);
     const r = analyse(model);
     assert.ok(r.ok, r.reason);
     for (const m of r.envelope.members) assert.ok(m.ok, `member ${m.index + 1}: util ${m.util.toFixed(2)}`);
-    // Equilibrium for every combination and axis: ΣR = −ΣF.
+    // Equilibrium for every combination and axis: ΣR = −ΣF (frames: see frame.test.js,
+    // which includes member loads).
+    if (model.frame) return;
     const dim = model.dim === 3 ? 3 : 2;
     for (const c of r.combos) {
       ["rx", "ry", "rz"].slice(0, dim).forEach((k, axis) => {

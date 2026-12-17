@@ -208,3 +208,118 @@ export function checkMember(s, L, N) {
 export function isNonSlender(s) {
   return !s.slenderness || s.slenderness.ratio <= s.slenderness.limit;
 }
+
+/* ---------- bending and shear (frames) ---------- */
+
+/** First moment of the half of a rounded square above its centroidal axis (mm³). */
+function roundedSquareHalfQ(B, r) {
+  const core = B - 2 * r;
+  const yq = core / 2 + (4 * r) / (3 * Math.PI);
+  return B * (core / 2) * (core / 4) + core * r * (core / 2 + r / 2) + 2 * ((Math.PI * r * r) / 4) * yq;
+}
+
+/**
+ * Flexural properties of a section: elastic modulus S = I/c, plastic modulus
+ * Z (twice the first moment of half the section) and the width-thickness
+ * class in flexure from S16-19 Table 2:
+ *   square HSS flange (b − 4t)/t   ≤ 420/√Fy class 1, 525/√Fy class 2, 840/√Fy class 3
+ *   round HSS D/t                  ≤ 13 000/Fy class 1, 18 000/Fy class 2, 66 000/Fy class 3
+ * Solid bars and generic members are class 1.
+ * @returns {{S:number, Z:number, cls:1|2|3|4, ratio:number|null, name:string|null}}
+ */
+export function flexure(s) {
+  if (s.shape === "square") {
+    const { B, t } = s;
+    const Z = 2 * (roundedSquareHalfQ(B, 2 * t) - roundedSquareHalfQ(B - 2 * t, t));
+    const ratio = (B - 4 * t) / t;
+    const rt = Math.sqrt(s.Fy);
+    const cls = ratio <= 420 / rt ? 1 : ratio <= 525 / rt ? 2 : ratio <= 840 / rt ? 3 : 4;
+    return { S: s.I / (B / 2), Z, cls, ratio, name: "(b − 4t)/t" };
+  }
+  if (s.shape === "round") {
+    const { D, t } = s;
+    const d = D - 2 * t;
+    const ratio = D / t;
+    const cls = ratio <= 13_000 / s.Fy ? 1 : ratio <= 18_000 / s.Fy ? 2 : ratio <= 66_000 / s.Fy ? 3 : 4;
+    return { S: s.I / (D / 2), Z: (D ** 3 - d ** 3) / 6, cls, ratio, name: "D/t" };
+  }
+  // Solid round bar (library bar, or the bar a generic member is modelled as).
+  const D = s.D ?? 4 * s.r;
+  return { S: (Math.PI * D ** 3) / 32, Z: D ** 3 / 6, cls: 1, ratio: null, name: null };
+}
+
+/**
+ * Factored moment resistance Mr (kN·m), S16-19 clause 13.5: φZFy for class 1
+ * and 2, φSFy for class 3. Closed square and round sections do not buckle
+ * laterally-torsionally (13.6 does not govern), so there is no unbraced-length
+ * reduction. Class 4 sections get Mr = 0 and fail the check outright.
+ */
+export function momentResistance(s) {
+  const f = flexure(s);
+  if (f.cls === 4) return { Mr: 0, ...f };
+  const mod = f.cls <= 2 ? f.Z : f.S;
+  return { Mr: (PHI * mod * s.Fy) / 1e6, ...f };
+}
+
+/**
+ * Factored shear resistance Vr = φ·Aw·0.66Fy (kN), S16-19 clause 13.4.1.1 for
+ * stocky webs. Square HSS: two webs of clear depth b − 4t. Round sections use
+ * half the area, as for round HSS in the steel handbooks (conservative for
+ * solid bars).
+ */
+export function shearResistance(s) {
+  const Aw = s.shape === "square" ? 2 * (s.B - 4 * s.t) * s.t : s.A / 2;
+  return { Vr: (PHI * Aw * 0.66 * s.Fy) / 1000, Aw };
+}
+
+/**
+ * Beam-column check of one member under one factored load combination,
+ * CSA S16-19 clause 13.8 (axial compression + bending) and 13.9 (tension +
+ * bending), for closed sections bending about one axis.
+ *
+ * Compression, Cf > 0:
+ *   (a) cross-sectional strength   Cf/Cr(λ=0) + U1·Mf/Mr ≤ 1, U1 not less than 1.0
+ *   (b) overall member strength    Cf/Cr(KL)  + U1·Mf/Mr ≤ 1
+ *   with the moment coefficient 1.0 that applies to members other than
+ *   class 1 and 2 I-shapes (the 0.85 reduction is for I-shapes only),
+ *   U1 = ω1 / (1 − Cf/Ce), Ce = π²EI/(KL)², K = 1 (braced, first-order analysis),
+ *   ω1 = 1.0 with transverse load on the span, else 0.6 − 0.4κ ≥ 0.4.
+ * Tension, Tf > 0:  Tf/Tr + Mf/Mr ≤ 1 (13.9(a)).
+ * Shear: Vf/Vr ≤ 1 (13.4).
+ *
+ * @param {object} s section
+ * @param {number} L member length, m
+ * @param {{N:number, M:number, V:number, kappa?:number, transverse?:boolean}} d
+ *   factored axial force (kN, + tension), largest |moment| (kN·m), largest
+ *   |shear| (kN), end-moment ratio κ (+ double curvature), whether the span carries load
+ */
+export function checkBeamColumn(s, L, d) {
+  const E = s.E ?? STEEL_E;
+  const base = checkMember(s, L, d.N);
+  const { Mr, cls } = momentResistance(s);
+  const { Vr } = shearResistance(s);
+  const Mf = Math.abs(d.M);
+  const Vf = Math.abs(d.V);
+  const shear = Vf / Vr;
+  const bend = Mr > 0 ? Mf / Mr : Mf > 1e-9 ? Infinity : 0;
+  const out = { ...base, Mr, Vr, Mf, Vf, cls, shear, U1: 1, omega1: 1, Ce: Infinity, Cr0: (PHI * s.A * s.Fy) / 1000, parts: {} };
+  if (d.N < 0) {
+    const Cf = -d.N;
+    const Ce = (Math.PI ** 2 * E * s.I) / (L * 1000) ** 2 / 1000; // kN
+    const omega1 = d.transverse ? 1 : Math.max(0.4, 0.6 - 0.4 * (d.kappa ?? -1));
+    const U1 = Cf >= Ce ? Infinity : omega1 / (1 - Cf / Ce);
+    const a = Cf / out.Cr0 + Math.max(U1, 1) * bend;
+    const b = Cf / base.Cr + (Mf > 1e-12 ? U1 * bend : 0);
+    Object.assign(out, { U1, omega1, Ce, parts: { section: a, member: b, shear } });
+    const [mode, util] = [["cross-section", a], ["member stability", b], ["shear", shear]].reduce((w, x) => (x[1] > w[1] ? x : w));
+    out.util = util;
+    out.governs = mode;
+    out.mode = mode === "shear" ? "shear" : bend > 1e-9 ? "compression + bending" : "compression";
+  } else {
+    const t = d.N / base.Tr + bend;
+    out.parts = { section: t, shear };
+    out.util = Math.max(t, shear);
+    out.mode = out.util === shear && shear > t ? "shear" : bend > 1e-9 ? (d.N > 1e-9 ? "tension + bending" : "bending") : "tension";
+  }
+  return out;
+}

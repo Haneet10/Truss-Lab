@@ -406,6 +406,28 @@ svg.space:active { cursor: grabbing; }
 .reaction { stroke: var(--ok); stroke-width: 1.5; fill: none; }
 .reaction-head { fill: var(--ok); }
 .reaction-label { font: 10px var(--mono); fill: var(--ok); paint-order: stroke; stroke: var(--paper); stroke-width: 3.5px; }
+/* Frames: internal-force diagrams, hinges, fixed bases, distributed loads */
+.dia { pointer-events: none; }
+.dia-fill { fill: var(--accent); fill-opacity: .08; stroke: none; }
+.dia-ord { stroke: var(--accent); stroke-width: .7; opacity: .4; }
+.dia-line { fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-linejoin: round; }
+.dia-V .dia-fill { fill-opacity: .06; }
+.dia-V .dia-line { stroke-dasharray: none; stroke-width: 1.2; }
+.dia-fill.t { fill: var(--tension); } .dia-fill.c { fill: var(--compression); }
+.dia-ord.t, .dia-line.t { stroke: var(--tension); } .dia-ord.c, .dia-line.c { stroke: var(--compression); }
+.dia-label { font: 500 10px var(--mono); fill: var(--ink); paint-order: stroke; stroke: var(--paper); stroke-width: 3.5px; font-variant-numeric: tabular-nums; }
+.hinge { fill: var(--paper); stroke: var(--ink); stroke-width: 1.4; pointer-events: none; }
+.support.fixed { stroke-width: 2.2; }
+.load.udl { stroke-width: 1.1; opacity: .75; }
+.load.udl-head { fill: var(--accent); stroke: none; }
+.is-frame .legend .truss-key { display: none; }
+.legend .dia-pick, .legend .dia-unit { display: none; }
+.is-frame .legend .dia-pick { display: flex; }
+.is-frame .legend .dia-unit { display: flex; font: 11px var(--mono); color: var(--mute); margin-left: -8px; }
+.dia-pick button { font: 600 11px var(--mono); padding: 3px 9px; min-width: 30px; }
+.hinges-row { grid-column: 1 / -1; display: flex; gap: 6px 18px; flex-wrap: wrap; }
+.form .hinges-row label { white-space: nowrap; font: 12px var(--cond); color: var(--ink); }
+.form .hinges-row input { width: auto; margin: 0; }
 .ghost { stroke: var(--accent); stroke-dasharray: 5 4; stroke-width: 1.5; pointer-events: none; }
 .cursor-dot { fill: var(--accent); opacity: .5; pointer-events: none; }
 .empty-note { font: 500 14px var(--cond); fill: var(--mute); letter-spacing: .06em; }

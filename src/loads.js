@@ -110,13 +110,23 @@ export function caseLoadVector(model, c, memberInfo) {
   return F;
 }
 
-/** Sum of the applied joint loads of a case (kN), without self-weight. */
+/** Sum of the applied joint loads of a case (kN), plus member loads × length in a frame, without self-weight. */
 export function caseTotal(model, id) {
   const dim = model.dim === 3 ? 3 : 2;
   const total = new Array(dim).fill(0);
   for (const n of model.nodes) {
     const l = n.loads?.[id];
     if (l) for (let k = 0; k < dim; k++) total[k] += l[k] || 0;
+  }
+  if (model.frame) {
+    for (const m of model.members) {
+      const w = m.loads?.[id];
+      if (!w) continue;
+      const a = model.nodes[m.a], b = model.nodes[m.b];
+      const L = Math.hypot(b.x - a.x, b.y - a.y);
+      total[0] += (w[0] || 0) * L;
+      total[1] += (w[1] || 0) * L;
+    }
   }
   return total;
 }
@@ -154,8 +164,24 @@ export function normaliseModel(model) {
   // Drop loads that point at cases that no longer exist.
   const ids = new Set(cases.map((c) => c.id));
   for (const n of nodes) for (const k of Object.keys(n.loads)) if (!ids.has(k) || n.loads[k].every((v) => !v)) delete n.loads[k];
-  const out = { nodes, members: model.members.map((m) => ({ ...m })), cases };
+  // Plane frames: members keep end releases and uniform loads per case (kN/m, global x and y).
+  const frame = !space && !!model.frame;
+  const members = model.members.map((m) => {
+    const out = { ...m };
+    delete out.loads;
+    delete out.ra;
+    delete out.rb;
+    if (!frame) return out;
+    if (m.ra) out.ra = true;
+    if (m.rb) out.rb = true;
+    const loads = {};
+    for (const [k, v] of Object.entries(m.loads ?? {})) if (ids.has(k) && Array.isArray(v) && v.some((x) => x)) loads[k] = [v[0] || 0, v[1] || 0];
+    if (Object.keys(loads).length) out.loads = loads;
+    return out;
+  });
+  const out = { nodes, members, cases };
   if (space) out.dim = 3;
+  if (frame) out.frame = true;
   if (Array.isArray(model.groups) && model.groups.length) {
     out.groups = model.groups.map((g) => ({ ...g }));
     const gids = new Set(out.groups.map((g) => g.id));

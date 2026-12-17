@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Truss Lab · 2D steel truss design in the browser</title>
-  <meta name="description" content="Draw a 2D steel truss, give it dead, live, snow and wind loads, and see every NBCC load combination checked against CSA S16 as you drag. Direct stiffness method, in the browser.">
+  <title>Truss Lab · steel truss and frame design in the browser</title>
+  <meta name="description" content="Draw a steel truss or frame, give it dead, live, snow and wind loads, and see every NBCC load combination checked against CSA S16 as you drag: moment and shear diagrams, beam-column checks, member sizing. Direct stiffness method, in the browser.">
   <meta name="theme-color" content="#f3efe4">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23143d6b'/%3E%3Cpath d='M4 24h24M4 24l6-11 6 11 6-11 6 11M10 13h12' fill='none' stroke='%23f3efe4' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -72,8 +72,15 @@
       </section>
 
       <div class="legend">
-        <span><i class="sw t" aria-hidden="true"></i>Tension</span>
-        <span><i class="sw c" aria-hidden="true"></i>Compression</span>
+        <div class="seg2 dia-pick" id="diaPick" role="group" aria-label="Diagram drawn along the members (B)" hidden>
+          <button data-dia="M" title="Bending moment, drawn on the tension face (B)">M</button>
+          <button data-dia="V" title="Shear force (B)">V</button>
+          <button data-dia="N" title="Axial force, tension positive (B)">N</button>
+          <button data-dia="off" title="No diagram (B)">Off</button>
+        </div>
+        <span class="dia-unit" aria-hidden="true"><output id="diaUnit">kN·m</output></span>
+        <span class="truss-key"><i class="sw t" aria-hidden="true"></i>Tension</span>
+        <span class="truss-key"><i class="sw c" aria-hidden="true"></i>Compression</span>
         <span class="wnote">Weight ∝ <output id="widthNote">|N|</output></span>
         <label class="defl"><input type="checkbox" id="showDeformed" checked> Deformed ×<output id="deformScale">1</output></label>
       </div>
@@ -156,7 +163,7 @@
         <div class="table-wrap">
           <table id="members">
             <caption class="sr-only">Section, axial force in the shown result and CSA S16 utilisation across all ultimate combinations for each member</caption>
-            <thead><tr><th scope="col"><abbr title="Member number">#</abbr></th><th scope="col">Section</th><th scope="col"><abbr title="Axial force, tension positive"><span id="nHead">N</span></abbr> (kN)</th><th scope="col"><abbr title="Factored force over factored resistance, worst ULS combination">Util.</abbr></th></tr></thead>
+            <thead><tr><th scope="col"><abbr title="Member number">#</abbr></th><th scope="col">Section</th><th scope="col"><abbr title="Axial force, tension positive"><span id="nHead">N</span></abbr> (kN)</th><th scope="col" id="mCol" hidden><abbr title="Largest bending moment along the member, sagging positive">M</abbr> (kN·m)</th><th scope="col"><abbr title="Factored force over factored resistance, worst ULS combination">Util.</abbr></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -172,8 +179,8 @@
       </section>
 
       <footer class="foot">
-        Direct stiffness method · plane and space pin-jointed trusses · linear elastic, small displacements.
-        Checks: CSA S16-19 gross-section tension (13.2) and compression (13.3.1, K = 1), slenderness (10.4.2).
+        Direct stiffness method · plane and space pin-jointed trusses and plane rigid frames with hinges · linear elastic, first order.
+        Checks: CSA S16-19 gross-section tension (13.2) and compression (13.3.1, K = 1), slenderness (10.4.2); in frames also bending (13.5), shear (13.4) and axial + bending (13.8, 13.9).
         Connections and net-section fracture are not checked.
         <span class="foot-links"><button class="link" id="footTour">Take the tour</button> · <a href="https://github.com/Haneet10/Truss-Lab">Source and method</a></span>
       </footer>
@@ -203,6 +210,7 @@
           <dt><kbd>E</kbd></dt><dd>Design envelope</dd>
           <dt><kbd>F</kbd></dt><dd>Fit drawing to sheet</dd>
           <dt><kbd>D</kbd></dt><dd>Show or hide deformed shape</dd>
+          <dt><kbd>B</kbd></dt><dd>Frames: moment, shear, axial diagram</dd>
           <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>3D: iso, front, side, plan</dd>
           <dt><kbd>←</kbd> <kbd>↑</kbd></dt><dd>3D: orbit the drawing</dd>
         </dl>

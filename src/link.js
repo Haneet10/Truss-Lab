@@ -1,4 +1,5 @@
 import { MATERIALS, supportTypes } from "./solver.js";
+import { SUPPORT_TYPES_FRAME } from "./frame.js";
 import { SECTIONS } from "./sections.js";
 import { KINDS, normaliseModel } from "./loads.js";
 import { ROLES } from "./roles.js";
@@ -19,7 +20,11 @@ const ROLE_KEYS = new Set(Object.keys(ROLES));
  *     d: 3 for a space truss (optional; joints then [x, y, supportIndex, z]
  *        with the index into SUPPORT_TYPES_3D, load rows [joint, fx, fy, fz]),
  *     g: sizing groups [[id, name, role, family, locked]] (optional; member
- *        rows then carry the group index as a sixth entry) }
+ *        rows then carry the group index as a sixth entry),
+ *     f: 1 for a plane frame (optional; support indices then point into
+ *        SUPPORT_TYPES_FRAME, which only adds "fixed" at the end),
+ *     r: frame end releases [[member, ra, rb]] (optional),
+ *     w: frame member loads { caseId: [[member, wx, wy]] } in kN/m (optional) }
  * Older readers ignore d and g, so a plane truss link without groups is
  * byte-for-byte what it was.
  * Version 1 (no "v"): n: [[x, y, supportIndex, fx, fy]], m: [[a, b, material, area]].
@@ -30,7 +35,8 @@ const unb64 = (s) => decodeURIComponent(escape(atob(s.replace(/-/g, "+").replace
 
 export function encodeModel(model) {
   const space = model.dim === 3;
-  const types = supportTypes(space ? 3 : 2);
+  const frame = !space && !!model.frame;
+  const types = frame ? SUPPORT_TYPES_FRAME : supportTypes(space ? 3 : 2);
   const l = {};
   for (const c of model.cases) {
     const rows = [];
@@ -59,6 +65,17 @@ export function encodeModel(model) {
   if (model.title) compact.t = model.title;
   if (space) compact.d = 3;
   if (groups.length) compact.g = groups.map((g) => [g.id, g.name, g.role ?? "", g.family, g.locked ? 1 : 0]);
+  if (frame) {
+    compact.f = 1;
+    const r = [];
+    const w = {};
+    model.members.forEach((m, i) => {
+      if (m.ra || m.rb) r.push([i, m.ra ? 1 : 0, m.rb ? 1 : 0]);
+      for (const [id, v] of Object.entries(m.loads ?? {})) (w[id] ??= []).push([i, v[0], v[1]]);
+    });
+    if (r.length) compact.r = r;
+    if (Object.keys(w).length) compact.w = w;
+  }
   return b64(JSON.stringify(compact));
 }
 
@@ -87,7 +104,8 @@ export function decodeModel(str) {
   // Look up by own keys only: a link carrying "constructor" or "length" must
   // not pick up Object.prototype or Array.prototype members.
   const space = json.v === 2 && json.d === 3;
-  const types = supportTypes(space ? 3 : 2);
+  const frame = json.v === 2 && !space && json.f === 1;
+  const types = frame ? SUPPORT_TYPES_FRAME : supportTypes(space ? 3 : 2);
   const support = (s) => (Number.isInteger(s) && types[s]) || "none";
   const material = (m) => (Object.hasOwn(MATERIALS, m) ? m : "steel");
   // A joint without a real position would turn every result into NaN, so a
@@ -137,5 +155,21 @@ export function decodeModel(str) {
       if (m.section && Number.isInteger(gi) && groups[gi]) m.group = groups[gi].id;
       return m;
     });
-  return normaliseModel({ dim: space ? 3 : undefined, nodes, members, cases, groups, title: typeof json.t === "string" ? json.t : undefined });
+  if (frame) {
+    const isMember = (i) => Number.isInteger(i) && i >= 0 && i < members.length;
+    for (const row of Array.isArray(json.r) ? json.r : []) {
+      if (!Array.isArray(row) || !isMember(row[0])) continue;
+      if (row[1] === 1) members[row[0]].ra = true;
+      if (row[2] === 1) members[row[0]].rb = true;
+    }
+    for (const c of cases) {
+      const rows = json.w?.[c.id];
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        if (!Array.isArray(row) || !isMember(row[0])) continue;
+        (members[row[0]].loads ??= {})[c.id] = [finite(row[1]), finite(row[2])];
+      }
+    }
+  }
+  return normaliseModel({ dim: space ? 3 : undefined, frame: frame || undefined, nodes, members, cases, groups, title: typeof json.t === "string" ? json.t : undefined });
 }

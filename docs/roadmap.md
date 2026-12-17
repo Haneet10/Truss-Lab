@@ -13,10 +13,13 @@ member sizing, space trusses and frames, with a drawing-office identity.
 - [x] **Day 4a — Member sizing optimiser.** Groups of members sharing a section; lightest library section per group (same shape family, Class 3) that passes every ULS combination and slenderness, iterating for self-weight and indeterminate trusses, then an upward-only settle; deflection limit (span/360 under specified live or snow) by best stiffness per kilogram; before/after mass, a convergence chart and per-group changes, recorded as one revision; tests against hand-sized members, local minimality of every preset and a deflection-governed shallow truss.
 - [x] **Day 4b — Sizing groups by role.** Auto-detect top chord, bottom chord, verticals and diagonals as groups; let the user regroup members and pick each group's shape family; lock a group; sizing summary in the JSON export.
 - [x] **Day 5 — 3D space trusses.** 3-DOF-per-joint solver with the same cases, combinations and checks; zero-dependency orbit view (projected SVG) with depth cues; presets: transmission tower, space-frame roof, tripod; tests against closed-form tripod and tetrahedron results.
-- [ ] **Day 6 — 2D frames.** Beam-column elements with moment releases, member distributed loads, bending moment and shear diagrams, S16 combined axial and bending interaction (13.8); tests against portal-frame and propped-cantilever closed forms.
+- [x] **Day 6 — 2D frames.** Beam-column elements with moment releases, member distributed loads, bending moment and shear diagrams, S16 combined axial and bending interaction (13.8); tests against portal-frame and propped-cantilever closed forms.
 - [ ] **Day 7 — Validation and polish.** docs/validation.md against textbook examples, printable calculation report per member, README screenshots and usage guide, performance budget and accessibility pass, release notes for 2.0.
 
 ### Backlog
+
+- Second-order effects for sway frames (S16 8.4): notional loads with U2 amplification, or a P-Δ analysis per combination. Frames today are first order with K = 1, and the calc sheet says so.
+- Point loads and applied moments along frame members (today: uniform member loads and joint loads).
 
 - Drawing new joints directly in the 3D view (today a space truss grows from the inspector's "Add joint" and coordinate fields).
 

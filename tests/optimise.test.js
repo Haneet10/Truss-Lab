@@ -67,7 +67,7 @@ test("nothing to size is reported, not thrown", () => {
   assert.match(r.reason, /nothing to size/);
 });
 
-for (const key of Object.keys(PRESETS).filter((k) => k !== "blank")) {
+for (const key of Object.keys(PRESETS).filter((k) => !k.startsWith("blank"))) {
   test(`preset "${key}" sizes to a passing, lighter, locally minimal design`, () => {
     const r = sizeMembers(buildPreset(key));
     assert.ok(r.ok, r.reason);

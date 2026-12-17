@@ -17,6 +17,7 @@
 
 import { SECTIONS, genericSection, checkMember } from "./sections.js";
 import { generateCombos, caseLoadVector } from "./loads.js";
+import { analyseFrame, SUPPORT_TYPES_FRAME } from "./frame.js";
 
 /** Generic materials for members without a library section. Density in kg/m³ (self-weight). */
 export const MATERIALS = {
@@ -52,6 +53,8 @@ export const dimOf = (model) => (model?.dim === 3 ? 3 : 2);
 
 /** Support types valid for a model's dimension. */
 export const supportTypes = (dim) => (dim === 3 ? SUPPORT_TYPES_3D : SUPPORT_TYPES);
+/** Support types valid for a model: plane frames add a fixed support. */
+export const supportTypesFor = (model) => (model?.frame ? SUPPORT_TYPES_FRAME : supportTypes(dimOf(model)));
 
 /** Restrained degrees of freedom of a support type, one flag per axis (x, y[, z]). */
 export function supportDofs(support, dim = 2) {
@@ -181,7 +184,7 @@ export function memberSection(m) {
 function validate(model, { legacyLoads }) {
   const { nodes, members } = model;
   const dim = dimOf(model);
-  const types = supportTypes(dim);
+  const types = supportTypesFor(model);
   if (nodes.length < 2 || members.length < 1) return "Add at least two joints and one member.";
   for (const [i, n] of nodes.entries()) {
     const field = AXES.slice(0, dim).find((k) => !Number.isFinite(n[k]));
@@ -379,6 +382,7 @@ function combine(caseResults, factors, model) {
  * @returns {object} { ok, determinacy, cases, combos, views, envelope, weight } or { ok:false, reason }
  */
 export function analyse(model) {
+  if (model.frame) return analyseFrame(model, (m) => validate(m, { legacyLoads: false }));
   const det = determinacy(model);
   const reason = validate(model, { legacyLoads: false });
   if (reason) return { ok: false, reason, determinacy: det };

@@ -9,7 +9,7 @@ import { SECTIONS } from "./sections.js";
 
 const SUPPORT_WORD = {
   none: "free", pin: "pin", rollerY: "roller (vertical)", rollerX: "roller (horizontal)",
-  rollerZ: "roller (z)", guideX: "guide along x", guideZ: "guide along z",
+  rollerZ: "roller (z)", guideX: "guide along x", guideZ: "guide along z", fixed: "fixed",
 };
 const FAMILY_WORD = { square: "square HSS", round: "round HSS", bar: "round bar" };
 const f1 = (v) => (Math.abs(v) < 0.05 ? 0 : v).toFixed(1);
@@ -102,6 +102,27 @@ export function describeChange(prev, next) {
     return `Load at joint ${i + 1}, case ${id}: ${l.map(f1).join(", ")} kN`;
   }
   if (loads.length > 1) return `Changed ${plural(loads.length, "load")}`;
+
+  // Frames: hinges and member loads.
+  const hinges = [];
+  const udl = [];
+  next.members.forEach((m, i) => {
+    const p = prev.members[i];
+    if (!!p.ra !== !!m.ra || !!p.rb !== !!m.rb) hinges.push(i);
+    for (const c of next.cases) if (!sameLoad(p.loads?.[c.id], m.loads?.[c.id])) udl.push([i, c.id]);
+  });
+  if (hinges.length === 1) {
+    const i = hinges[0], m = next.members[i];
+    const ends = [m.ra && m.a + 1, m.rb && m.b + 1].filter(Boolean);
+    return ends.length ? `Member ${i + 1}: hinge at joint${ends.length > 1 ? "s" : ""} ${ends.join(" and ")}` : `Member ${i + 1}: rigid ends`;
+  }
+  if (hinges.length > 1) return `Changed ${plural(hinges.length, "hinge")}`;
+  if (udl.length === 1) {
+    const [i, id] = udl[0];
+    const w = next.members[i].loads?.[id] ?? [0, 0];
+    return `Load on member ${i + 1}, case ${id}: ${w.map(f1).join(", ")} kN/m`;
+  }
+  if (udl.length > 1) return `Changed ${plural(udl.length, "member load")}`;
 
   const resized = [];
   next.members.forEach((m, i) => {
