@@ -14,7 +14,7 @@ member sizing, space trusses and frames, with a drawing-office identity.
 - [x] **Day 4b — Sizing groups by role.** Auto-detect top chord, bottom chord, verticals and diagonals as groups; let the user regroup members and pick each group's shape family; lock a group; sizing summary in the JSON export.
 - [x] **Day 5 — 3D space trusses.** 3-DOF-per-joint solver with the same cases, combinations and checks; zero-dependency orbit view (projected SVG) with depth cues; presets: transmission tower, space-frame roof, tripod; tests against closed-form tripod and tetrahedron results.
 - [x] **Day 6 — 2D frames.** Beam-column elements with moment releases, member distributed loads, bending moment and shear diagrams, S16 combined axial and bending interaction (13.8); tests against portal-frame and propped-cantilever closed forms.
-- [ ] **Day 7 — Validation and polish.** docs/validation.md against textbook examples, printable calculation report per member, README screenshots and usage guide, performance budget and accessibility pass, release notes for 2.0.
+- [x] **Day 7 — Validation and polish.** docs/validation.md against textbook examples, printable calculation report per member, README screenshots and usage guide, performance budget and accessibility pass, release notes for 2.0.
 
 ### Backlog
 

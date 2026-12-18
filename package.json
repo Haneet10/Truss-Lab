@@ -1,6 +1,6 @@
 {
   "name": "truss-lab",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "description": "Interactive steel truss and frame designer: load cases, NBCC combinations, moment diagrams and CSA S16 checks, in the browser",
   "type": "module",
   "private": true,

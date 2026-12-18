@@ -20,15 +20,15 @@
   <header class="bar">
     <div class="brand">
       <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 24h24M4 24l6-11 6 11 6-11 6 11M10 13h12"/></svg>
-      <span class="word">Truss&nbsp;Lab</span>
+      <h1 class="word">Truss&nbsp;Lab</h1>
     </div>
-    <nav class="tools" role="toolbar" aria-label="Editing tools">
+    <div class="tools" role="toolbar" aria-label="Editing tools">
       <button data-tool="select" title="Select and move (V)"><kbd>V</kbd>Select</button>
       <button data-tool="node" title="Add joint (J)"><kbd>J</kbd>Joint</button>
       <button data-tool="member" title="Add member between two joints (M)"><kbd>M</kbd>Member</button>
       <button data-tool="support" title="Cycle support type (S)"><kbd>S</kbd>Support</button>
       <button data-tool="load" title="Add 10 kN load (L)"><kbd>L</kbd>Load</button>
-    </nav>
+    </div>
     <div class="actions">
       <div class="seg" role="group" aria-label="History">
         <button id="undo" class="icon" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8h-3"/></svg></button>
@@ -37,6 +37,7 @@
       <label class="sr-only" for="preset">Open a design problem</label>
       <select id="preset" title="Open a design problem"></select>
       <button id="share" class="txt" title="Copy a link to this truss"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5 9.5 6.5"/><path d="M7 4.5 8.6 2.9a2.9 2.9 0 0 1 4.1 4.1L11.1 8.6"/><path d="M9 11.5 7.4 13.1a2.9 2.9 0 0 1-4.1-4.1L4.9 7.4"/></svg><span>Share</span></button>
+      <button id="reportBtn" class="txt" title="Calculation report, printable (R)" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3M5.5 8h5m-5 2.5h5m-5 2.5h3"/></svg><span>Report</span></button>
       <button id="export" class="txt hide-phone" title="Download model and results as JSON"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8m-3.5-3.5L8 10.5 11.5 7"/><path d="M2.5 11.5v2h11v-2"/></svg><span>Export</span></button>
       <button id="keysBtn" class="icon" title="Keyboard shortcuts and tour (?)" aria-label="Keyboard shortcuts and tour" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8.5" rx="1"/><path d="M4 7h1m2 0h1m2 0h1m-7 2.5h7"/></svg></button>
       <button id="theme" class="icon" title="Switch between vellum and blueprint" aria-label="Switch between vellum and blueprint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" class="fill"/></svg></button>
@@ -160,7 +161,7 @@
 
       <section id="membersSection">
         <h2>Members</h2>
-        <div class="table-wrap">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Member forces and utilisation">
           <table id="members">
             <caption class="sr-only">Section, axial force in the shown result and CSA S16 utilisation across all ultimate combinations for each member</caption>
             <thead><tr><th scope="col"><abbr title="Member number">#</abbr></th><th scope="col">Section</th><th scope="col"><abbr title="Axial force, tension positive"><span id="nHead">N</span></abbr> (kN)</th><th scope="col" id="mCol" hidden><abbr title="Largest bending moment along the member, sagging positive">M</abbr> (kN·m)</th><th scope="col"><abbr title="Factored force over factored resistance, worst ULS combination">Util.</abbr></th></tr></thead>
@@ -187,6 +188,18 @@
     </aside>
   </main>
 
+  <dialog id="report" class="report-dlg" aria-labelledby="reportTitle">
+    <div class="report-bar">
+      <h2 id="reportTitle">Calculation report</h2>
+      <span class="report-sub" id="reportSub"></span>
+      <button class="primary" id="reportPrint"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6V1.5h7V6M4.5 12h-3V6h13v6h-3"/><path d="M4.5 9.5h7v5h-7z"/></svg><span>Print or save as PDF</span></button>
+      <button class="bs-close" id="reportClose" title="Close (Esc)" aria-label="Close report"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9"/></svg></button>
+    </div>
+    <div class="report-scroll" tabindex="0" role="region" aria-label="Report pages">
+      <article class="report" id="reportBody"></article>
+    </div>
+  </dialog>
+
   <dialog id="keys" aria-labelledby="keysTitle">
     <header>
       <h2 id="keysTitle">Shortcuts</h2>
@@ -211,6 +224,7 @@
           <dt><kbd>F</kbd></dt><dd>Fit drawing to sheet</dd>
           <dt><kbd>D</kbd></dt><dd>Show or hide deformed shape</dd>
           <dt><kbd>B</kbd></dt><dd>Frames: moment, shear, axial diagram</dd>
+          <dt><kbd>R</kbd></dt><dd>Calculation report to print</dd>
           <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>3D: iso, front, side, plan</dd>
           <dt><kbd>←</kbd> <kbd>↑</kbd></dt><dd>3D: orbit the drawing</dd>
         </dl>

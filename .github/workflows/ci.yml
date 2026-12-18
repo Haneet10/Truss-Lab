@@ -25,8 +25,24 @@ jobs:
           node-version: 22
       - run: npm test
 
+  # Re-solve every model with PyNite, an independent finite-element program,
+  # and check Truss Lab against the fresh reference (docs/validation.md).
+  crosscheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install PyNiteFEA==3.3.0
+      - run: node scripts/crosscheck-models.mjs && python scripts/crosscheck.py
+      - run: node --test tests/validation.test.js
+
   build:
-    needs: test
+    needs: [test, crosscheck]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:

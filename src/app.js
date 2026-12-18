@@ -9,6 +9,7 @@ import { describeChange } from "./revisions.js";
 import { sizeMembers, liveDeflection, sizingGroups, groupSummary, spanOf as designSpan } from "./optimise.js";
 import { groupByRole, ungroup } from "./roles.js";
 import { startTour, refreshTour, tourActive } from "./tour.js";
+import { reportHtml } from "./report.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SNAP = 0.5; // m
@@ -1803,7 +1804,7 @@ document.addEventListener("keydown", (evt) => {
     }
     return;
   }
-  if (inField || mod || evt.altKey || $("keys").open || tourActive()) return;
+  if (inField || mod || evt.altKey || $("keys").open || $("report").open || tourActive()) return;
   const k = evt.key.toLowerCase();
   const orient = Object.entries(ORIENTS).find(([, o]) => o.key === evt.key);
   if (evt.key === "?") openKeys();
@@ -1831,6 +1832,7 @@ document.addEventListener("keydown", (evt) => {
     setDiagram(order[(order.indexOf(state.diagram) + 1) % order.length]);
   }
   else if (k === "e") setView({ type: "env" });
+  else if (k === "r") openReport();
   else if (k === "escape") {
     state.pending = null;
     state.selection = null;
@@ -1905,6 +1907,55 @@ $("export").addEventListener("click", () => {
   link.download = "truss.json";
   link.click();
   URL.revokeObjectURL(link.href);
+});
+
+/* ---------- calculation report ---------- */
+
+const reportDlg = $("report");
+const DRAWING_DROP = ".grid-minor, .grid-major, .axis, path[style*=\"--paper\"], .frame-outer, .frame-inner, .zone-tick, .zone-label, .member-hit, .triad, .triad-label, .triad-dot";
+
+/** The drawing as it is on the sheet, without the sheet furniture, cropped to the structure. */
+function drawingClone(slot) {
+  const c = svg.cloneNode(true);
+  c.removeAttribute("id");
+  c.removeAttribute("tabindex");
+  c.setAttribute("class", `rp-svg${is3D() ? " space" : ""}`);
+  c.setAttribute("role", "img");
+  c.setAttribute("aria-label", `Drawing of ${state.model.title || "the structure"}`);
+  c.querySelectorAll(DRAWING_DROP).forEach((e) => e.remove());
+  c.querySelectorAll(".sel").forEach((e) => e.classList.remove("sel"));
+  slot.replaceChildren(c);
+  const b = c.getBBox();
+  const pad = 14;
+  c.setAttribute("viewBox", `${b.x - pad} ${b.y - pad} ${b.width + 2 * pad} ${b.height + 2 * pad}`);
+  c.setAttribute("preserveAspectRatio", "xMidYMid meet");
+}
+
+function openReport() {
+  const a = state.analysis;
+  if (!a?.ok) {
+    $("status").animate?.([{ opacity: 0.4 }, { opacity: 1 }], { duration: 300 });
+    return;
+  }
+  const opt = viewOptions().find((o) => o.key === viewKey(state.view));
+  const meta = { title: state.model.title, date: $("tbDate").textContent, rev: $("tbRev").textContent, drawing: true, view: opt?.label ?? "design envelope" };
+  const body = $("reportBody");
+  body.innerHTML = reportHtml(state.model, a, meta);
+  $("reportSub").textContent = `${state.model.members.length} member checks · rev ${meta.rev}`;
+  if (!reportDlg.open) reportDlg.showModal();
+  drawingClone(body.querySelector('[data-slot="drawing"]'));
+  reportDlg.querySelector(".report-scroll").scrollTop = 0;
+}
+
+$("reportBtn").addEventListener("click", openReport);
+$("reportClose").addEventListener("click", () => reportDlg.close());
+$("reportPrint").addEventListener("click", () => window.print());
+reportDlg.addEventListener("click", (e) => {
+  if (e.target === reportDlg) reportDlg.close();
+});
+// Printing from the sheet itself still gives the report, not a screenshot of the app.
+addEventListener("beforeprint", () => {
+  if (!reportDlg.open && state.analysis?.ok) openReport();
 });
 
 const root = document.documentElement;
