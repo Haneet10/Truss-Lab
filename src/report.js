@@ -26,7 +26,8 @@ export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ESC[c]);
 
 /** Fixed decimals with a true minus sign; tiny values print as 0. */
 export function num(v, d = 1) {
-  if (!Number.isFinite(v)) return "∞";
+  if (typeof v !== "number" || Number.isNaN(v)) return "–";
+  if (!Number.isFinite(v)) return v < 0 ? "−∞" : "∞";
   const x = Math.abs(v) < 0.5 * 10 ** -d ? 0 : v;
   return x.toFixed(d).replace("-", "−");
 }

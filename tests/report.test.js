@@ -69,3 +69,9 @@ test("number formatting uses a true minus sign and hides round-off", () => {
   assert.equal(num(-0.00001, 2), "0.00");
   assert.equal(num(Infinity), "∞");
 });
+
+test("number formatting keeps the sign of infinity and never prints NaN as ∞", () => {
+  assert.equal(num(-Infinity), "−∞");
+  assert.equal(num(NaN), "–");
+  assert.equal(num(undefined), "–");
+});
