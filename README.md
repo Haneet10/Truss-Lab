@@ -47,7 +47,8 @@
 | Diagram | `B` | Frames: cycle the moment, shear and axial diagrams |
 | Results | `[` `]` `E` | Step through cases and combinations; `E` returns to the design envelope |
 | Fit | `F` | Fit the drawing to the screen |
-| Undo / redo | `Ctrl` `Z` / `Ctrl` `Shift` `Z` | Step through revisions |
+| Deformed shape | `D` | Show or hide the deflected shape of the selected result |
+| Undo / redo | `Ctrl` `Z` / `Ctrl` `Shift` `Z` or `Ctrl` `Y` | Step through revisions |
 | Shortcuts | `?` | Show every shortcut and replay the tour |
 | Report | `R` | Open the printable calculation report |
 | Theme | `T` | Switch between vellum and blueprint |
