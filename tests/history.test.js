@@ -4,6 +4,7 @@ import { History, revisionLetter } from "../src/history.js";
 import { describeChange } from "../src/revisions.js";
 import { buildPreset } from "../src/presets.js";
 import { decodeModel, encodeModel } from "../src/link.js";
+import { groupByRole, ungroup } from "../src/roles.js";
 
 const clone = (m) => structuredClone(m);
 
@@ -103,6 +104,46 @@ test("describeChange names supports, loads, sections and cases", () => {
   b = clone(a);
   b.title = "Footbridge over Laurel Creek";
   assert.equal(describeChange(a, b), "Retitled drawing “Footbridge over Laurel Creek”");
+});
+
+test("describeChange names deleted and renamed load cases", () => {
+  const a = buildPreset("pratt");
+  let b = clone(a);
+  b.cases = b.cases.filter((c) => c.id !== "L");
+  assert.equal(describeChange(a, b), "Deleted load case L");
+  b = clone(a);
+  b.cases[1].name = "Crowd 5.0 kPa";
+  assert.equal(describeChange(a, b), "Renamed case L “Crowd 5.0 kPa”");
+});
+
+test("describeChange names role grouping, locks, families and regrouped members", () => {
+  const a = buildPreset("pratt");
+  const g = clone(a);
+  Object.assign(g, groupByRole(g));
+  assert.equal(describeChange(a, g), "Grouped members by role (TC, BC, V, D)");
+  const u = clone(g);
+  Object.assign(u, ungroup(u));
+  assert.equal(describeChange(g, u), "Grouped members by shared section");
+
+  const locked = clone(g);
+  locked.groups.find((x) => x.id === "TC").locked = true;
+  assert.equal(describeChange(g, locked), "Locked top chord");
+  assert.equal(describeChange(locked, g), "Unlocked top chord");
+
+  const round = clone(g);
+  round.groups.find((x) => x.id === "V").family = "round";
+  assert.equal(describeChange(g, round), "Verticals → round HSS");
+
+  const moved = clone(g);
+  const i = moved.members.findIndex((m) => m.group === "BC");
+  moved.members[i].group = "V";
+  assert.equal(describeChange(g, moved), `Member ${i + 1} → verticals`);
+});
+
+test("describeChange falls back to a generic line when nothing named changed", () => {
+  const a = buildPreset("pratt");
+  assert.equal(describeChange(null, a), "Opened drawing");
+  assert.equal(describeChange(a, clone(a)), "Edited drawing");
 });
 
 test("the drawing title travels in share links and is optional", () => {
