@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateCombos, normaliseModel, nextCaseId, caseTotal, memberWeight } from "../src/loads.js";
+import { generateCombos, normaliseModel, nextCaseId, caseTotal, memberWeight, caseLoadVector } from "../src/loads.js";
 
 const cases = [
   { id: "D", kind: "D" },
@@ -73,4 +73,51 @@ test("case ids count up per kind", () => {
 test("member weight is mass × length × g", () => {
   // 18.4 kg/m over 3 m: 18.4 * 3 * 9.80665 / 1000 = 0.5413 kN
   assert.ok(Math.abs(memberWeight(18.4, 3) - 0.54133) < 1e-4);
+});
+
+test("self-weight goes half to each end joint, downward, in plane and space", () => {
+  const plane = normaliseModel({
+    nodes: [{ x: 0, y: 0, loads: { D: [1, -2] } }, { x: 3, y: 0 }],
+    members: [{ a: 0, b: 1 }],
+    cases: [{ id: "D", kind: "D", selfWeight: true }],
+  });
+  const w = memberWeight(18.4, 3);
+  const F = caseLoadVector(plane, plane.cases[0], [{ mass: 18.4, L: 3 }]);
+  assert.equal(F.length, 4);
+  assert.ok(Math.abs(F[0] - 1) < 1e-12);
+  assert.ok(Math.abs(F[1] - (-2 - w / 2)) < 1e-12);
+  assert.ok(Math.abs(F[3] + w / 2) < 1e-12);
+  // the vector adds up to the joint load plus the whole member weight
+  assert.ok(Math.abs(F[1] + F[3] - (-2 - w)) < 1e-12);
+
+  const space = normaliseModel({
+    dim: 3,
+    nodes: [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 3 }],
+    members: [{ a: 0, b: 1 }],
+    cases: [{ id: "D", kind: "D", selfWeight: true }],
+  });
+  const F3 = caseLoadVector(space, space.cases[0], [{ mass: 18.4, L: 3 }]);
+  assert.equal(F3.length, 6);
+  assert.deepEqual([F3[0], F3[2], F3[3], F3[5]], [0, 0, 0, 0]);
+  assert.ok(Math.abs(F3[1] + w / 2) < 1e-12 && Math.abs(F3[4] + w / 2) < 1e-12);
+});
+
+test("without self-weight the case vector holds only joint loads", () => {
+  const m = normaliseModel({
+    nodes: [{ x: 0, y: 0 }, { x: 3, y: 0, loads: { D: [0, -4] } }],
+    members: [{ a: 0, b: 1 }],
+    cases: [{ id: "D", kind: "D", selfWeight: false }],
+  });
+  assert.deepEqual(caseLoadVector(m, m.cases[0], [{ mass: 18.4, L: 3 }]), [0, 0, 0, -4]);
+});
+
+test("a frame's case total includes uniform member loads times length", () => {
+  const m = normaliseModel({
+    frame: true,
+    nodes: [{ x: 0, y: 0 }, { x: 3, y: 4, loads: { L: [1, 0] } }],
+    members: [{ a: 0, b: 1, loads: { L: [0, -2] } }],
+    cases: [{ id: "L", kind: "L" }],
+  });
+  // member length 5 m, so -2 kN/m adds -10 kN
+  assert.deepEqual(caseTotal(m, "L"), [1, -10]);
 });
