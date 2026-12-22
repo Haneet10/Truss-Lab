@@ -108,6 +108,9 @@ export function decodeModel(str) {
   const types = frame ? SUPPORT_TYPES_FRAME : supportTypes(space ? 3 : 2);
   const support = (s) => (Number.isInteger(s) && types[s]) || "none";
   const material = (m) => (Object.hasOwn(MATERIALS, m) ? m : "steel");
+  // A zero, missing or negative area would leave the stiffness matrix singular
+  // or flip a member's stiffness, so it falls back to the default.
+  const area = (a) => (Number.isFinite(a) && a > 0 ? a : 4000);
   // A joint without a real position would turn every result into NaN, so a
   // link carrying one is rejected outright and the app falls back to a preset.
   const position = ([x, y, , z], i) => {
@@ -120,7 +123,7 @@ export function decodeModel(str) {
       nodes: json.n.map((row, i) => ({ ...position(row, i), support: support(row[2]), fx: finite(row[3]), fy: finite(row[4]) })),
       members: json.m
         .filter(([a, b]) => isJoint(a) && isJoint(b) && a !== b)
-        .map(([a, b, mat, area]) => ({ a, b, material: material(mat), area })),
+        .map(([a, b, mat, ar]) => ({ a, b, material: material(mat), area: area(ar) })),
     });
   }
 
@@ -148,10 +151,10 @@ export function decodeModel(str) {
   }
   const members = json.m
     .filter(([a, b]) => isJoint(a) && isJoint(b) && a !== b)
-    .map(([a, b, section, mat, area, gi]) => {
+    .map(([a, b, section, mat, ar, gi]) => {
       const m = typeof section === "string" && Object.hasOwn(SECTIONS, section)
         ? { a, b, section }
-        : { a, b, material: material(mat), area: Number.isFinite(area) && area > 0 ? area : 4000 };
+        : { a, b, material: material(mat), area: area(ar) };
       if (m.section && Number.isInteger(gi) && groups[gi]) m.group = groups[gi].id;
       return m;
     });

@@ -26,6 +26,14 @@ test("unknown supports and materials fall back to safe defaults", () => {
   assert.equal(model.members[0].material, "steel");
 });
 
+test("bad member areas in a version-1 link fall back to the default", () => {
+  const model = decodeModel(link({
+    n: [[0, 0, 1, 0, 0], [3, 0, 2, 0, -10], [3, 3, 0, 0, 0]],
+    m: [[0, 1, "steel", 0], [1, 2, "steel", -250], [0, 2, "steel", "big"], [2, 0, "steel"]],
+  }));
+  assert.deepEqual(model.members.map((m) => m.area), [4000, 4000, 4000, 4000]);
+});
+
 test("prototype names in a link do not pass for supports or materials", () => {
   const model = decodeModel(link({
     n: [[0, 0, "length", 0, 0], [1, 0, 1.5, 0, 0]],
