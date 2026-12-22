@@ -25,14 +25,12 @@ export class History {
     this.limit = limit;
     this.entries = [];
     this.cursor = -1;
-    this.dropped = 0; // revisions that fell off the front, so letters stay stable
   }
 
   /** Start a fresh log with one opening revision. */
   reset(snapshot, label) {
     this.entries = [{ snapshot, label, n: 0 }];
     this.cursor = 0;
-    this.dropped = 0;
   }
 
   get current() {
@@ -51,10 +49,8 @@ export class History {
     this.entries.length = this.cursor + 1;
     const entry = { snapshot, label, n, ...extra };
     this.entries.push(entry);
-    if (this.entries.length > this.limit) {
-      this.entries.shift();
-      this.dropped += 1;
-    }
+    // Each entry keeps its own number, so letters stay stable when the oldest drop off.
+    if (this.entries.length > this.limit) this.entries.shift();
     this.cursor = this.entries.length - 1;
     return entry;
   }
