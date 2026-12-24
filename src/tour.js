@@ -88,7 +88,7 @@ export function startTour(steps, { onEnd } = {}) {
     }
     const last = i === steps.length - 1;
     card.replaceChildren(
-      h("header", {},
+      h("header", { role: "none" },
         h("span", { class: "step-no", text: `Tour · ${i + 1} of ${steps.length}` }),
         h("span", { class: "ticks", "aria-hidden": "true" }, ...steps.map((_, k) => h("i", { class: k <= i ? "on" : "" })))),
       h("h3", { id: "tourTitle", text: step.title }),
