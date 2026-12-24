@@ -177,6 +177,7 @@ ${table("rp-sched", "Envelope over every ultimate combination", schedCols,
   out.push(`<section class="rp-sec rp-checks"><h2><span>7</span>Member checks</h2>
 <p class="rp-note">Each member under its governing ultimate combination, CSA S16-19 equations with the numbers substituted. Section properties are computed from nominal geometry (docs/method.md).</p>
 ${blocks.join("\n")}
+<p class="rp-note">Prepared with Truss Lab, an educational tool. Not a sealed engineering design: have a licensed engineer check anything that will be built.</p>
 </section>`);
 
   out.push(`<footer class="rp-foot">Truss Lab · ${title} · ${esc(meta.date ?? "")} · rev ${esc(meta.rev ?? "0")}</footer>`);
